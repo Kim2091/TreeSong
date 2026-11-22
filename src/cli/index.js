@@ -19,9 +19,10 @@ import { exportGLB } from '../export/glb.js';
 import { exportUSDA } from '../export/usd.js';
 import { buildRemixMod, normalizeAnchorHash, REMIX_UNITS, REMIX_QUALITY } from '../export/remix.js';
 import { leafColorScale } from '../export/leaf-albedo.js';
+import { hasExposedWood } from '../export/wood-parts.js';
 import { createZip } from '../export/zip.js';
 import { createNodeRemixTextureProvider, bakeLeafAlbedoFile } from './remix-images.js';
-import { getBundledBarkUrls, getBundledFoliageUrls, classifyPbrFiles } from '../core/texture-catalog.js';
+import { getBundledBarkUrls, getBundledFoliageUrls, getExposedWoodUrls, classifyPbrFiles } from '../core/texture-catalog.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.resolve(__dirname, '../../public');
@@ -77,7 +78,7 @@ function parseArgs(argv) {
   return { cmd, opts };
 }
 
-function loadGlbTextureBuffers(params, customBarkDir, leafScale) {
+function loadGlbTextureBuffers(params, customBarkDir, leafScale, withExposedWood) {
   const readSlot = (absPath) => {
     if (!absPath || !fs.existsSync(absPath)) return null;
     const name = path.basename(absPath, path.extname(absPath));
@@ -108,10 +109,15 @@ function loadGlbTextureBuffers(params, customBarkDir, leafScale) {
     normal: readSlot(l.normal),
     roughness: readSlot(l.roughness),
   };
-  return { bark, foliage };
+  let exposedWood = null;
+  if (withExposedWood) {
+    const w = getExposedWoodUrls(path.join(PUBLIC_DIR, 'textures/wood'));
+    exposedWood = { color: readSlot(w.color), normal: readSlot(w.normal), roughness: readSlot(w.roughness) };
+  }
+  return { bark, exposedWood, foliage };
 }
 
-function resolveUsdTextures(params, outDir, copyTextures, customBarkDir, leafScale, stem) {
+function resolveUsdTextures(params, outDir, copyTextures, customBarkDir, leafScale, stem, withExposedWood) {
   const texOutDir = path.join(outDir, 'textures');
   const copyOrRel = (absPath, relSubdir) => {
     if (!absPath || !fs.existsSync(absPath)) return null;
@@ -157,7 +163,17 @@ function resolveUsdTextures(params, outDir, copyTextures, customBarkDir, leafSca
     subsurface: copyOrRel(bundledLeaf.subsurface, 'foliage'),
   };
 
-  return { bark: barkPaths, foliage: foliagePaths };
+  let exposedWoodPaths = {};
+  if (withExposedWood) {
+    const w = getExposedWoodUrls(path.join(PUBLIC_DIR, 'textures/wood'));
+    exposedWoodPaths = {
+      color: copyOrRel(w.color, 'wood'),
+      normal: copyOrRel(w.normal, 'wood'),
+      roughness: copyOrRel(w.roughness, 'wood'),
+    };
+  }
+
+  return { bark: barkPaths, exposedWood: exposedWoodPaths, foliage: foliagePaths };
 }
 
 // Remix DDS textures are built on first use and shared by every tree of the run.
@@ -259,16 +275,17 @@ async function generateOne({ speciesId, seed, lod, budget, autumn, leafDensity, 
   const stem = `${speciesId}_s${params.seed}_${tag}`;
   const written = [];
   const leafScale = leafColorScale([tree.foliageMesh.geometry]);
+  const withExposedWood = hasExposedWood(tree.woodMesh.geometry);
 
   if (formats.includes('glb')) {
-    const glbTextures = loadGlbTextureBuffers(params, barkDir, leafScale);
+    const glbTextures = loadGlbTextureBuffers(params, barkDir, leafScale, withExposedWood);
     const glbBuf = await exportGLB(tree, { binary: true, textures: glbTextures, leafScale });
     const outPath = path.join(outDir, `${stem}.glb`);
     fs.writeFileSync(outPath, Buffer.from(glbBuf));
     written.push(outPath);
   }
   if (formats.includes('usd') || formats.includes('usda')) {
-    const texturePaths = resolveUsdTextures(params, outDir, copyTextures, barkDir, leafScale, stem);
+    const texturePaths = resolveUsdTextures(params, outDir, copyTextures, barkDir, leafScale, stem, withExposedWood);
     const usda = exportUSDA(tree, { texturePaths, leafScale });
     const outPath = path.join(outDir, `${stem}.usda`);
     fs.writeFileSync(outPath, usda);

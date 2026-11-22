@@ -122,6 +122,15 @@ export function getBundledFoliageUrls(shape, basePrefix = './textures/foliage') 
   };
 }
 
+export function getExposedWoodUrls(basePrefix = './textures/wood') {
+  // One atlas serves every species and bark. Its layout is in exposed-wood.js.
+  return {
+    color: `${basePrefix}/exposed_wood_Color.jpg`,
+    normal: `${basePrefix}/exposed_wood_NormalGL.jpg`,
+    roughness: `${basePrefix}/exposed_wood_Roughness.jpg`,
+  };
+}
+
 /**
  * Auto-classify a list of filenames (e.g. dropped from PolyHaven, FreePBR, or custom folders)
  * into PBR map slots: { color, normal, roughness, ao, height, arm }.

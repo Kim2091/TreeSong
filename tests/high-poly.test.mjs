@@ -253,7 +253,9 @@ test('refined trunk extraction stays closed and hands over to tubes at the same 
       if (!welded.has(position)) welded.set(position, welded.size);
       return welded.get(position);
     };
-    const open = edgeUses(indices, indices.length, id).filter(e => e.forward + e.back === 1);
+    // Exposed wood closes the openings that trunk features cut into the bark.
+    const surface = indices.concat(fine.buffers.exposed);
+    const open = edgeUses(surface, surface.length, id).filter(e => e.forward + e.back === 1);
     assert.equal(open.length, 0, `${key}: open edges`);
   }
 });

@@ -39,6 +39,10 @@ These sets by Kim2091 combine procedural detail with CC0 scans from [ambientCG](
 | `Cherry_1K-JPG` | [Bark007](https://ambientcg.com/a/Bark007) |
 | `Sycamore_1K-JPG` | [Bark007](https://ambientcg.com/a/Bark007), [Bark012](https://ambientcg.com/a/Bark012) |
 
+## Exposed wood atlas: MIT
+
+Everything in `public/textures/wood` was generated procedurally by Kim2091, with no source images. It is covered by this project's [MIT license](LICENSE).
+
 ## Leaf and petal maps: MIT
 
 Everything in `public/textures/foliage` was generated procedurally by Kim2091, with no source images. It is covered by this project's [MIT license](LICENSE).

@@ -12,6 +12,7 @@ A procedural tree generator for RTX Remix. It runs in the browser, with nothing 
 - Opaque leaf geometry, so there is no alpha testing to pay for when path tracing
 - High Poly and Ultra trees for close-ups, with modeled lobes, teeth, stalks and flower parts
 - Controls for seed, shape, leaf density, autumn color, leaf wear and bark damage
+- Wounds, torn bark, broken branches and knot holes with their own exposed wood textures, in every export
 - 21 bundled barks, and you can drop in your own for the preview, GLB and USD exports
 - RTX Remix, GLB and generic USD export
 
@@ -30,7 +31,7 @@ The export has AperturePBR materials, DDS textures, octahedral normal maps and l
 |---|---|---|---|
 | Ultra | 1.5M to 4M | Fine serration, smooth curves, the smoothest wood | A few showcase trees |
 | High Poly | 0.6M to 1.6M | Modeled lobes and teeth, curved blades, leaf stalks, round twigs | Trees the camera gets close to |
-| Hero (default) | 60k to 240k | Simple outlines, folded at the midrib | Most trees |
+| Hero (default) | 60k to 250k | Simple outlines, folded at the midrib | Most trees |
 | Lite | 50k to 200k | Simple outlines, simpler wood | Trees repeated many times |
 
 The triangle counts are for the 12 species at 100% leaf density. **Leaf Density** goes from 50% to 250% and leaves the branches as they are. Dense trees are capped at 3M triangles for High Poly and 6M for Ultra, and leaves are thinned to fit.
@@ -43,8 +44,8 @@ Close the game and the Toolkit before you overwrite an exported `.usdc`. Windows
 
 ### Limitations
 
-- Moss, lichen and wound colors are vertex colors, so they are not in the Remix export.
-- Barks you drop in are replaced by the species' default bark in the Remix export, with a warning.
+- Moss, lichen and extra cavity shading are vertex colors, so they are not in the Remix export. Wounds and broken wood are textured, so they are.
+- Barks you drop in are replaced by the species' default bark in the Remix export, with a warning. They don't change exposed wood.
 - Wind is only in the preview.
 - The Remix `.usdc` can be about 250 MB at 6M triangles.
 - **Export USD** writes text. At Ultra it can reach 1 GB and freeze the page for up to a minute. GLB is smaller and faster.

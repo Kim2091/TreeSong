@@ -1,12 +1,14 @@
 /**
  * TreeSong GLB (glTF 2.0 Binary) Exporter
- * Exports 100% opaque PBR wood + double-sided foliage meshes with vertex colors,
+ * Exports 100% opaque PBR bark, exposed wood and double-sided foliage meshes with vertex colors,
  * smooth normals, embedded PBR textures (both browser & headless Node.js CLI),
  * and optional multi-LOD scene hierarchy.
  */
 import * as THREE from 'three';
 import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
 import { scaledLeafColors } from './leaf-albedo.js';
+import { WOOD_GROUP } from '../core/exposed-wood.js';
+import { splitWoodGeometry } from './wood-parts.js';
 
 const exporter = new GLTFExporter();
 const PREVIEW_ONLY_ATTRIBUTES = ['leafLocalNormal', 'leafCanopyNormal', 'leafAO', 'leafTile'];
@@ -17,7 +19,8 @@ function pad4(n) {
 
 /**
  * Cleanly inject raw JPEG/PNG PBR texture buffers into an existing glTF 2.0 binary (.glb)
- * for any material (BarkMaterial / FoliageMaterial) that does not already have embedded textures.
+ * for any material (BarkMaterial / ExposedWoodMaterial / FoliageMaterial) that does not already
+ * have embedded textures.
  * Used by headless Node.js CLI (no DOM canvas) and as a guaranteed fallback.
  */
 export function embedTexturesInGLB(glbArrayBuffer, textures) {
@@ -39,8 +42,9 @@ export function embedTexturesInGLB(glbArrayBuffer, textures) {
 
   const mats = gltf.materials ?? [];
   const barkMat = mats.find(m => m.name === 'BarkMaterial');
+  const exposedMat = mats.find(m => m.name === 'ExposedWoodMaterial');
   const folMat = mats.find(m => m.name === 'FoliageMaterial');
-  if (!barkMat && !folMat) return glbArrayBuffer;
+  if (!barkMat && !exposedMat && !folMat) return glbArrayBuffer;
 
   const extraChunks = [];
   let binCursor = pad4(binPayload.length);
@@ -113,6 +117,7 @@ export function embedTexturesInGLB(glbArrayBuffer, textures) {
   };
 
   wireMaterial(barkMat, textures.bark, true, 1.0);
+  wireMaterial(exposedMat, textures.exposedWood, false, 1.0);
   wireMaterial(folMat, textures.foliage, false, 1.35);
 
   if (extraChunks.length === 0) return glbArrayBuffer;
@@ -155,53 +160,95 @@ export function embedTexturesInGLB(glbArrayBuffer, textures) {
   return out;
 }
 
+/** A preview texture as glTF stores it: the image as it is on disk, top row first. */
+function exportTexture(texture) {
+  if (!texture) return null;
+  const copy = texture.clone();
+  copy.flipY = false;
+  return copy;
+}
+
+function exportMaterial(source, embedded) {
+  const isFoliage = source.name === 'FoliageMaterial';
+  // glTF cannot express a negative green scale, so a DirectX preview map gives way to the converted one.
+  const replacesNormal = source.normalScale.y < 0 && embedded.barkNormal;
+  return new THREE.MeshStandardMaterial({
+    name: source.name,
+    color: source.color,
+    vertexColors: source.vertexColors,
+    side: source.side,
+    metalness: source.metalness,
+    // The preview pushes roughness past 1, which glTF does not allow.
+    roughness: Math.min(1, source.roughness),
+    map: isFoliage && embedded.leafAlbedo ? null : exportTexture(source.map),
+    normalMap: replacesNormal ? null : exportTexture(source.normalMap),
+    normalScale: source.normalScale,
+    roughnessMap: exportTexture(source.roughnessMap),
+  });
+}
+
+/**
+ * Texture coordinates with v down, as glTF defines them. Raw image files and green-up normal maps
+ * are then correct as they are.
+ */
+function gltfUv(uv) {
+  const out = new Float32Array(uv.count * 2);
+  for (let i = 0; i < uv.count; i++) {
+    out[i * 2] = uv.getX(i);
+    out[i * 2 + 1] = 1 - uv.getY(i);
+  }
+  return new THREE.BufferAttribute(out, 2);
+}
+
+/** Copies one mesh for export with the given geometry and material. */
+function exportMesh(source, material, leafScale, embedded, materials) {
+  const geometry = new THREE.BufferGeometry();
+  const scaleColors = leafScale && material.name === 'FoliageMaterial';
+  geometry.setIndex(source.index);
+  for (const [name, attr] of Object.entries(source.attributes)) {
+    if (PREVIEW_ONLY_ATTRIBUTES.includes(name)) continue;
+    let out = attr;
+    if (name === 'uv') out = gltfUv(attr);
+    else if (name === 'color' && scaleColors) out = new THREE.BufferAttribute(scaledLeafColors(attr.array, leafScale), 3);
+    geometry.setAttribute(name, out);
+  }
+  if (!materials.has(material)) materials.set(material, exportMaterial(material, embedded));
+  return new THREE.Mesh(geometry, materials.get(material));
+}
+
 /**
  * Copy the hierarchy for export, leaving the live tree untouched. Foliage gets scaled vertex colors
- * and drops its preview map, so the baked albedo is embedded in its place.
+ * and drops its preview map, so the baked albedo is embedded in its place. Wood becomes one
+ * compact mesh per material: `Wood...` for bark and `ExposedWood...` beside it.
+ * Returns the nodes that replace `node`.
  */
-function exportCopy(node, leafScale, hasBakedAlbedo, materials) {
-  let copy;
-  if (node.isMesh) {
-    let { geometry, material } = node;
-    const isFoliage = material.name === 'FoliageMaterial';
-    const source = geometry;
-    geometry = new THREE.BufferGeometry();
-    geometry.setIndex(source.index);
-    for (const [name, attr] of Object.entries(source.attributes)) {
-      if (PREVIEW_ONLY_ATTRIBUTES.includes(name)) continue;
-      geometry.setAttribute(name, isFoliage && leafScale && name === 'color'
-        ? new THREE.BufferAttribute(scaledLeafColors(attr.array, leafScale), 3)
-        : attr);
+function exportCopy(node, leafScale, embedded, materials) {
+  const copies = [];
+  if (node.isMesh && Array.isArray(node.material)) {
+    const { bark, exposed } = splitWoodGeometry(node.geometry);
+    const barkCopy = exportMesh(bark, node.material[WOOD_GROUP.bark], leafScale, embedded, materials);
+    barkCopy.name = node.name;
+    copies.push(barkCopy);
+    if (exposed) {
+      const exposedCopy = exportMesh(exposed, node.material[WOOD_GROUP.exposed], leafScale, embedded, materials);
+      exposedCopy.name = `Exposed${node.name}`;
+      copies.push(exposedCopy);
     }
-    if (isFoliage) {
-      if (!materials.has(material)) {
-        materials.set(material, new THREE.MeshStandardMaterial({
-          name: material.name,
-          color: material.color,
-          vertexColors: true,
-          side: material.side,
-          metalness: material.metalness,
-          // The preview pushes roughness past 1, which glTF does not allow.
-          roughness: Math.min(1, material.roughness),
-          map: hasBakedAlbedo ? null : material.map,
-          normalMap: material.normalMap,
-          normalScale: material.normalScale,
-          roughnessMap: material.roughnessMap,
-        }));
-      }
-      material = materials.get(material);
-    }
-    copy = new THREE.Mesh(geometry, material);
   } else {
-    copy = new THREE.Group();
+    const copy = node.isMesh
+      ? exportMesh(node.geometry, node.material, leafScale, embedded, materials)
+      : new THREE.Group();
+    copy.name = node.name;
+    copies.push(copy);
   }
-  copy.name = node.name;
-  copy.visible = node.visible;
-  copy.position.copy(node.position);
-  copy.quaternion.copy(node.quaternion);
-  copy.scale.copy(node.scale);
-  for (const child of node.children) copy.add(exportCopy(child, leafScale, hasBakedAlbedo, materials));
-  return copy;
+  for (const copy of copies) {
+    copy.visible = node.visible;
+    copy.position.copy(node.position);
+    copy.quaternion.copy(node.quaternion);
+    copy.scale.copy(node.scale);
+  }
+  for (const child of node.children) copies[0].add(...exportCopy(child, leafScale, embedded, materials));
+  return copies;
 }
 
 /**
@@ -228,8 +275,16 @@ export async function exportGLB(object3D, { binary = true, textures = null, leaf
       }
     };
   }
-  const hasBakedAlbedo = Boolean(leafScale && textures?.foliage?.color);
-  const copy = exportCopy(object3D, leafScale, hasBakedAlbedo, new Map());
+  const embedded = {
+    leafAlbedo: Boolean(leafScale && textures?.foliage?.color),
+    barkNormal: Boolean(textures?.bark?.normal),
+  };
+  const copies = exportCopy(object3D, leafScale, embedded, new Map());
+  let copy = copies[0];
+  if (copies.length > 1) {
+    copy = new THREE.Group();
+    copy.add(...copies);
+  }
   try {
     let result = await exporter.parseAsync(copy, { binary });
     if (binary && textures) {

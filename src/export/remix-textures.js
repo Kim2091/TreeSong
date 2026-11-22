@@ -2,11 +2,11 @@
  * TreeSong RTX Remix texture generator.
  * Builds the BC1/BC5 DDS files described in docs/remix-export-contract.md from the bundled source
  * images: per-species leaf albedo and transmittance atlases, per-shape leaf normal and roughness
- * atlases, and per-preset bark albedo, normal and roughness maps. The code runs unchanged in the
+ * atlases, per-preset bark maps, and the exposed wood atlas. The code runs unchanged in the
  * browser, in a worker and in Node; callers supply decoded RGBA images through `loadImage`.
  */
 import { SPECIES, LeafShape } from '../core/species.js';
-import { BARK_CATALOG, FOLIAGE_CATALOG } from '../core/texture-catalog.js';
+import { BARK_CATALOG, FOLIAGE_CATALOG, getExposedWoodUrls } from '../core/texture-catalog.js';
 
 // DXGI formats from the contract.
 export const DXGI_BC1_UNORM = 71;
@@ -36,10 +36,11 @@ const PAD_FRACTION = 8 / 1024;
 const ALBEDO_TILE = 1024;
 const DETAIL_TILE = 512;
 const NO_FOLD_SHAPES = new Set([LeafShape.Ginkgo, LeafShape.CherryBlossom].map(s => FOLIAGE_CATALOG[s]));
-const BARK_MAX_SIZE = 2048;
+const SURFACE_MAX_SIZE = 2048;
 
 const FOLIAGE_DIR = 'foliage';
 const BARK_DIR = 'bark';
+const WOOD_DIR = 'wood';
 
 // ---------------------------------------------------------------------------
 // Float images: { width, height, channels, data: Float32Array } with interleaved channels.
@@ -1137,11 +1138,11 @@ function buildLeafRoughness(key, images) {
 }
 
 // ---------------------------------------------------------------------------
-// Bark
+// Bark and exposed wood
 // ---------------------------------------------------------------------------
 
 function cappedSize(width, height) {
-  const scale = Math.min(1, BARK_MAX_SIZE / Math.max(width, height));
+  const scale = Math.min(1, SURFACE_MAX_SIZE / Math.max(width, height));
   return [
     Math.max(4, Math.floor(Math.trunc(width * scale) / 4) * 4),
     Math.max(4, Math.floor(Math.trunc(height * scale) / 4) * 4),
@@ -1152,10 +1153,8 @@ function barkSource(entry, slot) {
   return `${BARK_DIR}/${entry.folder}/${entry[slot]}`;
 }
 
-function buildBark(preset, slot, images) {
-  const entry = BARK_CATALOG[preset];
-  const img = images[barkSource(entry, slot)];
-  const name = `bark_${preset}_${slot === 'color' ? 'albedo' : slot}.dds`;
+/** Converts one color, normal or roughness map of an opaque surface to DDS. */
+function buildSurfaceMap(name, slot, img) {
   if (slot === 'color') {
     const src = toFloat(img, 'linear');
     const [w, h] = cappedSize(src.width, src.height);
@@ -1209,12 +1208,19 @@ export function describeRemixTexture(fileName) {
     }
     return { key: fileName, sources: [`${FOLIAGE_DIR}/${key}_Roughness.jpg`], build: images => buildLeafRoughness(key, images) };
   }
+  m = /^exposed_wood_(albedo|normal|roughness)\.dds$/.exec(fileName);
+  if (m) {
+    const slot = m[1] === 'albedo' ? 'color' : m[1];
+    const source = getExposedWoodUrls(WOOD_DIR)[slot];
+    return { key: fileName, sources: [source], build: images => buildSurfaceMap(fileName, slot, images[source]) };
+  }
   m = /^bark_(.+)_(albedo|normal|roughness)\.dds$/.exec(fileName);
   if (m && BARK_CATALOG[m[1]]) {
     const preset = m[1];
     const slot = m[2] === 'albedo' ? 'color' : m[2];
     if (!BARK_CATALOG[preset][slot]) return null;
-    return { key: fileName, sources: [barkSource(BARK_CATALOG[preset], slot)], build: images => buildBark(preset, slot, images) };
+    const source = barkSource(BARK_CATALOG[preset], slot);
+    return { key: fileName, sources: [source], build: images => buildSurfaceMap(fileName, slot, images[source]) };
   }
   return null;
 }

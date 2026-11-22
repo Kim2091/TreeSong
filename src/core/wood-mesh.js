@@ -2,82 +2,18 @@
  * TreeSong Seamless Wood Mesher
  * - Parallel-transport (Bishop) ring frames (zero Euler gimbal twist)
  * - Parent-side anatomical junction swells + child-side swept under-shoulder saddles & normal blending
- * - Multi-ring peeled-bark wounds with rolled callus rims + 3D recessed splintered bark chips
- * - Sculpted 3D multi-lobed burls & healed branch-knot eyes
+ * - Welded bole with scars, knotholes, burls and dead snags (see sdf-wood.js)
+ * - Two material groups: bark, then exposed wood (see exposed-wood.js)
  * - World-space anti-tiling weathering (moss, chartreuse/silver lichen, crotch rainwater runoff)
  * - Curvature-adaptive ring simplification & radius-adaptive twig side clamping
  */
 import * as THREE from 'three';
 import { RNG, noise3D } from './rng.js';
 import { buildSeamlessSdfWood } from './sdf-wood.js';
+import { WOOD_GROUP } from './exposed-wood.js';
 
 const TURN = Math.PI * 2;
 const UP = new THREE.Vector3(0, 1, 0);
-
-const CHIP_OUTLINES = {
-  sliver: [[-0.60, -0.48], [-0.97, 0.14], [0.08, 1], [0.85, 0.45], [0.65, -0.24], [-0.16, -1]],
-  split: [[-0.32, -0.58], [-0.90, 0.16], [0.27, 1], [0.22, 0.28], [0.86, -0.14], [-0.21, -1]],
-  scrape: [[-0.61, -0.76], [-1, 0.18], [-0.37, 0.83], [0.69, 0.64], [0.95, -0.32], [0.22, -0.91]],
-};
-
-/**
- * Cut a recessed 3D bark-chip cavity into a quad with darkened callus lip and exposed wood floor.
- */
-function cutBarkChip(buffers, corners, u, v, width, height, depth, chip) {
-  const positions = corners.map(i => new THREE.Vector3().fromArray(buffers.verts, 3 * i));
-  const uvs = corners.map(i => new THREE.Vector2().fromArray(buffers.uvs, 2 * i));
-  const sample = (quad, x, y) => quad[0].clone().lerp(quad[3], x).lerp(quad[1].clone().lerp(quad[2], x), y);
-  const normal = positions[1].clone().sub(positions[0]).cross(positions[3].clone().sub(positions[0])).normalize();
-  const lip = CHIP_OUTLINES[chip.kind].map(([x, y]) => [u + width * (0.76 * x + 0.33 * chip.lean * y), v + height * y]);
-  const crest = lip.map(([x, y]) => sample(positions, x, y));
-  const grain = lip.map(([x, y]) => sample(uvs, x, y));
-
-  const pushVert = (point, uv, n, tint) => {
-    const idx = buffers.verts.length / 3;
-    buffers.verts.push(point.x, point.y, point.z);
-    buffers.uvs.push(uv.x, uv.y);
-    buffers.normals.push(n.x, n.y, n.z);
-    buffers.colors.push(...tint);
-    return idx;
-  };
-
-  const barkNormals = corners.map(i => new THREE.Vector3().fromArray(buffers.normals, 3 * i));
-  const rim = crest.map((p, i) => pushVert(p, grain[i], sample(barkNormals, ...lip[i]).normalize(), [154, 144, 136]));
-  const floor = sample(positions, u + width * chip.lean * 0.23, v).addScaledVector(normal, -depth);
-  const centerUV = sample(uvs, u + width * chip.lean * 0.23, v);
-
-  const fresh = chip.kind === 'split' ? [210, 156, 102] : [255, 224, 170];
-  const aged = chip.kind === 'split' ? [146, 126, 108] : [214, 186, 146];
-  const edge = fresh.map((c, i) => Math.round(c + (aged[i] - c) * chip.age));
-  const shade = chip.kind === 'split' ? 0.45 : chip.kind === 'scrape' ? 0.86 : 0.70;
-  const inner = edge.map(c => Math.round(c * shade));
-
-  const boundary = [new THREE.Vector2(0, 0), new THREE.Vector2(0, 1), new THREE.Vector2(1, 1), new THREE.Vector2(1, 0)];
-  const surface = corners.concat(rim);
-  for (const [a, b, c] of THREE.ShapeUtils.triangulateShape(boundary, [lip.map(([x, y]) => new THREE.Vector2(x, y))])) {
-    // Outward CCW winding: flip 2D (t, tangU) orientation to (+tangU) x (+t) = +radDir.
-    buffers.indices.push(surface[a], surface[c], surface[b]);
-  }
-  for (let i = 0; i < rim.length; i++) {
-    const j = (i + 1) % rim.length;
-    const facet = crest[i].clone().sub(floor).cross(crest[j].clone().sub(floor)).normalize();
-    const strip = uv => new THREE.Vector2(centerUV.x + (uv.x - centerUV.x) * 0.16, uv.y);
-    if (facet.dot(normal) >= 0) {
-      buffers.indices.push(
-        pushVert(crest[i], strip(grain[i]), facet, edge),
-        pushVert(crest[j], strip(grain[j]), facet, edge),
-        pushVert(floor, centerUV, facet, inner),
-      );
-    } else {
-      facet.negate();
-      buffers.indices.push(
-        pushVert(crest[j], strip(grain[j]), facet, edge),
-        pushVert(crest[i], strip(grain[i]), facet, edge),
-        pushVert(floor, centerUV, facet, inner),
-      );
-    }
-  }
-}
 
 /**
  * Curvature-adaptive ring simplification (Ramer-Douglas-Peucker style)
@@ -87,7 +23,7 @@ function cutBarkChip(buffers, corners, u, v, width, height, depth, chip) {
 function selectRings(chain, tolerance, minStride = 1, weepingTolerance = Math.max(tolerance, 0.088)) {
   const secs = chain.sections;
   if (secs.length < 3 || (tolerance <= 0 && minStride <= 1)) return secs;
-  // Never decimate trunk bole (preserves concave root flare, burls, wounds, junction swells).
+  // Never decimate the trunk (preserves the root flare and junction swells).
   if (chain.isTrunk) return secs;
   if (chain.isRoot) return secs;
 
@@ -145,7 +81,6 @@ function segmentCountForChain(chain, segmentScale = 1) {
   let base;
   if (chain.isTrunk) base = 18;
   else if (chain.isRoot) base = 7;
-  else if (chain.isSnag) base = 5;
   else if (chain.isWeeping) base = 3;
   else if (chain.baseRadius >= 0.14) base = 10;
   else if (chain.baseRadius >= 0.07) base = 7;
@@ -186,56 +121,6 @@ function computeBishopFrames(sampled) {
 }
 
 /**
- * Generate seeded burls, healed branch-knot eyes, and multi-ring wounds per thick chain.
- */
-function generateChainFeatures(chain, seed, bark) {
-  const rng = new RNG(seed ^ Math.imul(chain.id + 1, 0x45d9f3b));
-  const burls = [];
-  const wounds = [];
-  let chip = null;
-
-  if ((chain.isTrunk || (chain.order <= 1 && chain.baseRadius >= 0.065)) && !chain.isRoot && !chain.isSnag && chain.length > 0.9) {
-    const burlCount = chain.isTrunk ? rng.int(3, 6) : (rng.next() < 0.65 ? rng.int(1, 3) : 0);
-    for (let i = 0; i < burlCount; i++) {
-      const isKnot = rng.next() < 0.48;
-      burls.push({
-        t: rng.range(0.14, 0.86),
-        angle: rng.range(0, TURN),
-        widthT: isKnot ? rng.range(0.032, 0.062) : rng.range(0.055, 0.115),
-        widthA: isKnot ? rng.range(0.36, 0.62) : rng.range(0.55, 1.02),
-        height: isKnot ? rng.range(0.16, 0.30) : rng.range(0.20, 0.42),
-        phase: rng.range(0, TURN),
-        isKnot,
-      });
-    }
-
-    const woundCount = chain.isTrunk ? 2 : (rng.next() < 0.50 ? 1 : 0);
-    for (let i = 0; i < woundCount; i++) {
-      wounds.push({
-        threshold: chain.isTrunk ? (i === 0 ? 0.08 : 0.26) : rng.range(0.16, 0.82),
-        t: chain.isTrunk ? (i === 0 ? rng.range(0.20, 0.54) : rng.range(0.48, 0.82)) : rng.range(0.20, 0.76),
-        angle: rng.range(0, TURN),
-        widthT: rng.range(0.065, 0.125),
-        widthA: rng.range(0.34, 0.58),
-        depth: rng.range(0.065, 0.11),
-        age: rng.next(),
-        phase: rng.range(0, TURN),
-      });
-    }
-
-    chip = {
-      threshold: chain.isTrunk ? rng.range(0, 0.14) : rng.range(0, 0.72),
-      height: rng.range(0.18, 0.76),
-      angle: rng.next(),
-      lean: rng.range(-0.62, 0.62),
-      kind: rng.pick(['sliver', 'split', 'scrape']),
-      age: rng.next(),
-    };
-  }
-  return { burls, wounds, chip, barkOffset: chain.isTrunk ? 0 : rng.next() };
-}
-
-/**
  * Build the complete seamless wood BufferGeometry for a TreeSong tree skeleton.
  */
 export function buildWoodGeometry(skeleton, detail = {}) {
@@ -247,11 +132,10 @@ export function buildWoodGeometry(skeleton, detail = {}) {
   const minStride = detail.ringStride ?? 1;
   const dropTinyTwigs = detail.dropTinyTwigs ?? false;
   const capTips = detail.capTips ?? false;
-  // A refined trunk has no beads at its joints, so continuation tubes start deeper inside it.
-  const handoverRadius = (detail.sdfVoxelScale ?? 1) < 1 ? 0.92 : 0.96;
+  // The welded surface has no beads at its joints, so continuation tubes start well inside it.
+  const handoverRadius = 0.92;
 
   const barkShading = THREE.MathUtils.clamp(bark.weathering ?? 0.75, 0, 1);
-  const barkDamage = THREE.MathUtils.clamp(bark.damage ?? 0.35, 0, 1);
   const burlStrength = THREE.MathUtils.clamp(bark.burls ?? 0.58, 0, 1);
   const mossStrength = THREE.MathUtils.clamp(bark.moss ?? 0.60, 0, 1);
   const lichenStrength = THREE.MathUtils.clamp(bark.lichen ?? 0.55, 0, 1);
@@ -260,32 +144,23 @@ export function buildWoodGeometry(skeleton, detail = {}) {
   const uvScale = bark.uvScale ?? { x: 1, y: 1 };
   const phase = (seed % 571) * 0.11;
 
-  // 1. Build 100% watertight, zero-seam SDF welded bole, root buttresses, major forks,
-  //    carved 3D bark wounds, hollow knotholes, and multi-lobed burls!
+  // 1. Build the watertight SDF welded bole, buttress roots and major forks, with the trunk
+  //    features and snags stitched in.
   const sdf = buildSeamlessSdfWood(skeleton, detail);
   const buffers = sdf.buffers;
   const sdfCoverage = sdf.sdfCoverage;
   const radDir = new THREE.Vector3();
-  const stats = {
-    activeChips: sdf.stats.activeHollows,
-    activeWounds: sdf.stats.activeWounds,
-    activeHollows: sdf.stats.activeHollows,
-    burlCount: sdf.stats.burlCount,
-    snagCount: 0,
-    weldedForks: sdf.stats.weldedForks,
-  };
+  const stats = { ...sdf.stats };
 
-  // 2. Mesh fine outer branches, twigs, weeping whips & dead lower snags with outward CCW winding.
+  // 2. Mesh fine outer branches, twigs & weeping whips with outward CCW winding.
   for (const chain of chains) {
-    if (chain.sections.length < 2) continue;
+    if (chain.isSnag || chain.sections.length < 2) continue;
     const coveredEnd = sdfCoverage.get(chain.id);
     if (coveredEnd !== undefined && coveredEnd >= chain.sections.length - 1) continue;
 
-    if (dropTinyTwigs && !chain.isTrunk && !chain.isRoot && !chain.isSnag && chain.baseRadius < 0.012 && chain.order >= 3) {
+    if (dropTinyTwigs && !chain.isTrunk && !chain.isRoot && chain.baseRadius < 0.012 && chain.order >= 3) {
       continue;
     }
-    if (chain.isSnag) stats.snagCount++;
-
     let chainToMesh = chain;
     let isSdfContinuation = false;
     if (coveredEnd !== undefined && coveredEnd > 0) {
@@ -317,12 +192,7 @@ export function buildWoodGeometry(skeleton, detail = {}) {
     if (sampled.length < 2) continue;
     const segments = segmentCountForChain(chainToMesh, segmentScale);
     const frames = computeBishopFrames(sampled);
-    const features = generateChainFeatures(chainToMesh, seed, bark);
-
-    const activeBurls = burlStrength > 0 ? features.burls : [];
-    const activeWounds = barkDamage > 0 ? features.wounds.filter(w => w.threshold <= barkDamage) : [];
-    stats.burlCount += activeBurls.length;
-    stats.activeWounds += activeWounds.length;
+    const barkOffset = chain.isTrunk ? 0 : new RNG(seed ^ Math.imul(chain.id + 1, 0x45d9f3b)).next();
 
     const totalLen = Math.max(1e-4, chainToMesh.length);
     const baseR = Math.max(0.004, chainToMesh.baseRadius);
@@ -330,7 +200,8 @@ export function buildWoodGeometry(skeleton, detail = {}) {
     const tileH = Math.max(0.18, (TURN * baseR) / wrapsX) * Math.max(0.1, uvScale.y);
 
     const flareHeight = Math.max(0.12, 1.8 * baseR);
-    const flareAmp = chain.isTrunk ? buttressStrength * 1.25 : 0;
+    // A trunk tube that continues from the welded bole has no flare of its own.
+    const flareAmp = chainToMesh.isTrunk ? buttressStrength * 1.25 : 0;
     const fluteStrength = burlStrength > 0 && (chain.isTrunk || (chain.order === 1 && baseR > 0.08))
       ? burlStrength * (chain.isTrunk ? 0.075 : 0.048) : 0;
 
@@ -339,79 +210,17 @@ export function buildWoodGeometry(skeleton, detail = {}) {
     const parentAxis = chain.parentAxisAtJoin || UP;
     const collarSpan = Math.max(0.05, Math.min(baseR * (chain.isMajorFork ? 4.2 : 3.2), totalLen * 0.34));
     const exitSpan = Math.max(0.05, parentR * 0.88);
-    const youngTwig = !chain.isTrunk && !chain.isRoot && !chain.isSnag && (chain.order >= 2 || baseR < 0.025);
+    const youngTwig = !chain.isTrunk && !chain.isRoot && (chain.order >= 2 || baseR < 0.025);
 
-    const evalBurl = (t, angle) => {
-      let bump = 0, dBumpDa = 0, burlShade = 0, knotEye = 0, burlCrest = 0;
-      if (fluteStrength > 0) {
-        const twist = t * 1.35;
-        const env = THREE.MathUtils.smoothstep(t, 0.03, 0.16) * (1 - 0.48 * t);
-        const f1 = Math.cos(3 * angle + phase + twist);
-        const f2 = Math.cos(5 * angle - phase * 0.7 - twist * 0.6);
-        bump += fluteStrength * env * (0.65 * f1 + 0.35 * f2);
-        dBumpDa += fluteStrength * env * (-1.95 * Math.sin(3 * angle + phase + twist) - 1.75 * Math.sin(5 * angle - phase * 0.7 - twist * 0.6));
-      }
-      if (activeBurls.length) {
-        const endFade = THREE.MathUtils.smoothstep(t, 0.04, 0.12) * (1 - THREE.MathUtils.smoothstep(t, 0.90, 0.98));
-        if (endFade > 0) {
-          for (let b = 0; b < activeBurls.length; b++) {
-            const item = activeBurls[b];
-            const dt = (t - item.t) / item.widthT;
-            if (Math.abs(dt) > 3.0) continue;
-            let da = angle - item.angle;
-            da = ((da + Math.PI) % TURN + TURN) % TURN - Math.PI;
-            const na = da / item.widthA;
-            if (Math.abs(na) > 3.0) continue;
-            const g = Math.exp(-0.5 * (dt * dt + na * na)) * endFade;
-            const gnarl = 1 + 0.28 * Math.cos(3 * da + item.phase) + 0.12 * Math.sin(5 * dt - item.phase);
-            const h = burlStrength * item.height * g * gnarl;
-            if (item.isKnot) {
-              const eye = Math.exp(-2.8 * (dt * dt + na * na));
-              bump += h * (1.20 - 0.90 * eye);
-              dBumpDa += h * (-na / item.widthA) * (1.20 - 0.90 * eye);
-              burlShade = Math.max(burlShade, g * (0.45 + 0.55 * eye));
-              knotEye = Math.max(knotEye, eye * endFade * burlStrength);
-            } else {
-              bump += h * 1.18;
-              dBumpDa += h * 1.18 * (-na / item.widthA - 0.84 * Math.sin(3 * da + item.phase) / Math.max(0.3, gnarl));
-              burlShade = Math.max(burlShade, g * 0.65);
-              burlCrest = Math.max(burlCrest, g * g * endFade * burlStrength);
-            }
-          }
-        }
-      }
-      return { bump, dBumpDa, burlShade, knotEye, burlCrest };
-    };
-
-    const evalWound = (t, angle) => {
-      let disp = 0, dDispDa = 0, exposed = 0, callusLip = 0, woundAge = 0;
-      if (!activeWounds.length) return { disp, dDispDa, exposed, callusLip, woundAge };
-      const endFade = THREE.MathUtils.smoothstep(t, 0.05, 0.14) * (1 - THREE.MathUtils.smoothstep(t, 0.90, 0.98));
-      if (endFade <= 0) return { disp, dDispDa, exposed, callusLip, woundAge };
-      const intensity = THREE.MathUtils.clamp(0.58 + 0.65 * barkDamage, 0, 1.18);
-      for (let w = 0; w < activeWounds.length; w++) {
-        const item = activeWounds[w];
-        const dt = (t - item.t) / item.widthT;
-        if (Math.abs(dt) > 2.4) continue;
-        let da = angle - item.angle;
-        da = ((da + Math.PI) % TURN + TURN) % TURN - Math.PI;
-        const na = da / item.widthA;
-        if (Math.abs(na) > 2.4) continue;
-        const r2 = dt * dt + na * na + 0.20 * Math.sin(3 * da + item.phase) * dt;
-        const r = Math.sqrt(Math.max(0, r2));
-        const inner = (1 - THREE.MathUtils.smoothstep(r, 0.55, 1.05)) * endFade;
-        const rim = Math.exp(-Math.pow((r - 1.06) / 0.34, 2)) * endFade;
-        disp += (-item.depth * inner + item.depth * 0.78 * rim) * intensity;
-        if (r > 1e-4) {
-          dDispDa += (item.depth * (inner * 1.4 - rim * 1.6)) * (na / (item.widthA * r)) * intensity;
-        }
-        if (inner > exposed) {
-          exposed = inner;
-          woundAge = item.age;
-        }
-        callusLip = Math.max(callusLip, rim);
-      }
-      return { disp, dDispDa, exposed, callusLip, woundAge };
+    const evalFlutes = (t, angle) => {
+      const twist = t * 1.35;
+      const env = THREE.MathUtils.smoothstep(t, 0.03, 0.16) * (1 - 0.48 * t);
+      const a3 = 3 * angle + phase + twist;
+      const a5 = 5 * angle - phase * 0.7 - twist * 0.6;
+      return {
+        bump: fluteStrength * env * (0.65 * Math.cos(a3) + 0.35 * Math.cos(a5)),
+        dBumpDa: fluteStrength * env * (-1.95 * Math.sin(a3) - 1.75 * Math.sin(a5)),
+      };
     };
 
     const evalParentJunctions = (t, worldRadDir) => {
@@ -480,7 +289,7 @@ export function buildWoodGeometry(skeleton, detail = {}) {
         ? Math.sin(Math.min(1, after.distance / exitSpan) * Math.PI * 0.5) * Math.exp(-cDistA / (collarSpan * 1.25))
         : 0;
 
-      // Axial base shading (soil collar, crotch AO, dead snag silvering, young shoot tint).
+      // Axial base shading (soil collar, crotch AO, young shoot tint).
       let baseFactor = 1;
       let baseWarmth = 0;
       if (barkShading > 0) {
@@ -495,10 +304,7 @@ export function buildWoodGeometry(skeleton, detail = {}) {
           const crotch = Math.exp(-cDist / (collarSpan * 1.6));
           baseFactor *= 1 - barkShading * depth * crotch;
         }
-        if (chain.isSnag) {
-          baseFactor *= 0.80 + 0.22 * tCur;
-          baseWarmth -= barkShading * 0.05 * (0.4 + 0.6 * tCur);
-        } else if (youngTwig) {
+        if (youngTwig) {
           baseFactor *= 1 + barkShading * (0.04 + 0.08 * tCur);
           baseWarmth -= barkShading * 0.025 * tCur;
         }
@@ -520,10 +326,7 @@ export function buildWoodGeometry(skeleton, detail = {}) {
         const dLobeDa = -0.32 * fluteCount * Math.sin(fluteCount * angle + phase)
           - 0.15 * Math.max(2, fluteCount - 2) * Math.sin(Math.max(2, fluteCount - 2) * angle - phase);
 
-        const burl = (activeBurls.length || fluteStrength > 0)
-          ? evalBurl(tCur, angle) : { bump: 0, dBumpDa: 0, burlShade: 0, knotEye: 0, burlCrest: 0 };
-        const wound = activeWounds.length
-          ? evalWound(tCur, angle) : { disp: 0, dDispDa: 0, exposed: 0, callusLip: 0, woundAge: 0 };
+        const flute = fluteStrength > 0 ? evalFlutes(tCur, angle) : { bump: 0, dBumpDa: 0 };
         const junc = chain.junctions.length
           ? evalParentJunctions(tCur, radDir) : { swell: 0, runoff: 0, crotchAO: 0 };
 
@@ -545,7 +348,7 @@ export function buildWoodGeometry(skeleton, detail = {}) {
           );
         }
 
-        const scaleCur = Math.max(0.25, 1 + flare * lobe + collar + saddleR + burl.bump + wound.disp + junc.swell);
+        const scaleCur = Math.max(0.25, 1 + flare * lobe + collar + saddleR + flute.bump + junc.swell);
         const radius = sec.radius * scaleCur;
         const vertex = sec.pos.clone().addScaledVector(radDir, radius);
         if (saddleShift) vertex.addScaledVector(parentAxis, saddleShift);
@@ -553,19 +356,17 @@ export function buildWoodGeometry(skeleton, detail = {}) {
           // Buttress roots flatten slightly against the soil plane.
           vertex.y = sec.pos.y + (vertex.y - sec.pos.y) * 0.72;
         }
-        if (k === 0 && isSdfContinuation) sdf.tuckInside?.(vertex, sec.pos);
+        if (k === 0 && isSdfContinuation) sdf.tuckInside(vertex, sec.pos);
 
-        // Analytical surface normal incorporating taper, root flutes, burls, wounds, and junction swells.
-        const burlB = (activeBurls.length || fluteStrength > 0) ? evalBurl(tBefore, angle).bump : 0;
-        const burlA = (activeBurls.length || fluteStrength > 0) ? evalBurl(tAfter, angle).bump : 0;
-        const woundB = activeWounds.length ? evalWound(tBefore, angle).disp : 0;
-        const woundA = activeWounds.length ? evalWound(tAfter, angle).disp : 0;
+        // Analytical surface normal incorporating taper, flutes and junction swells.
+        const fluteB = fluteStrength > 0 ? evalFlutes(tBefore, angle).bump : 0;
+        const fluteA = fluteStrength > 0 ? evalFlutes(tAfter, angle).bump : 0;
         const juncB = chain.junctions.length ? evalParentJunctions(tBefore, radDir).swell : 0;
         const juncA = chain.junctions.length ? evalParentJunctions(tAfter, radDir).swell : 0;
-        const rBefore = before.radius * Math.max(0.25, 1 + flareBefore * lobe + collarB + saddleRB + burlB + woundB + juncB);
-        const rAfter = after.radius * Math.max(0.25, 1 + flareAfter * lobe + collarA + saddleRA + burlA + woundA + juncA);
+        const rBefore = before.radius * Math.max(0.25, 1 + flareBefore * lobe + collarB + saddleRB + fluteB + juncB);
+        const rAfter = after.radius * Math.max(0.25, 1 + flareAfter * lobe + collarA + saddleRA + fluteA + juncA);
         const axialSlope = THREE.MathUtils.clamp((rBefore - rAfter) / run, -1.6, 1.6);
-        const dAng = (flare * dLobeDa + burl.dBumpDa + wound.dDispDa) / scaleCur;
+        const dAng = (flare * dLobeDa + flute.dBumpDa) / scaleCur;
 
         // Tangent along ring circumference = -u*sa + v*ca
         const tangU = new THREE.Vector3(
@@ -584,7 +385,7 @@ export function buildWoodGeometry(skeleton, detail = {}) {
         if (chain.isRoot) normal.y /= 0.72;
         normal.normalize();
 
-        // World-space bark weathering + moss + chartreuse/silver lichen + knot eyes + wounds.
+        // World-space bark weathering + moss + chartreuse/silver lichen.
         let shadeR = 255, shadeG = 255, shadeB = 255;
         if (barkShading > 0) {
           let factor = baseFactor;
@@ -629,45 +430,14 @@ export function buildWoodGeometry(skeleton, detail = {}) {
               gMul *= 1 + 0.04 * junc.runoff;
               bMul *= 1 - 0.10 * junc.runoff;
             }
-            if (burl.knotEye > 0.001) {
-              factor *= 1 - barkShading * 0.44 * burl.knotEye;
-              rMul *= 1 + 0.24 * burl.knotEye;
-              gMul *= 1 - 0.08 * burl.knotEye;
-              bMul *= 1 - 0.22 * burl.knotEye;
-            } else if (burl.burlCrest > 0.001) {
-              factor *= 1 + barkShading * 0.12 * burl.burlCrest;
-              rMul *= 1 + 0.24 * burl.burlCrest;
-              gMul *= 1 + 0.04 * burl.burlCrest;
-              bMul *= 1 - 0.22 * burl.burlCrest;
-            } else if (burl.burlShade > 0.001) {
-              factor *= 1 - barkShading * 0.24 * burl.burlShade;
-              rMul *= 1 + barkShading * 0.05 * burl.burlShade;
-            }
           }
           shadeR = Math.round(THREE.MathUtils.clamp(255 * factor * rMul, 72, 255));
           shadeG = Math.round(THREE.MathUtils.clamp(255 * factor * gMul, 72, 255));
           shadeB = Math.round(THREE.MathUtils.clamp(255 * factor * bMul, 64, 255));
         }
 
-        // Multi-ring peeled bark wound shading (dark callus lip + warm exposed sapwood).
-        if (wound.callusLip > 0.05 || wound.exposed > 0.05) {
-          const lip = THREE.MathUtils.clamp(wound.callusLip * 0.65, 0, 0.65);
-          shadeR = Math.round(shadeR * (1 - lip) + 104 * lip);
-          shadeG = Math.round(shadeG * (1 - lip) + 92 * lip);
-          shadeB = Math.round(shadeB * (1 - lip) + 84 * lip);
-          if (wound.exposed > 0.05) {
-            const exp = THREE.MathUtils.clamp(wound.exposed * 0.90, 0, 0.90);
-            const woodR = THREE.MathUtils.lerp(255, 212, wound.woundAge);
-            const woodG = THREE.MathUtils.lerp(216, 180, wound.woundAge);
-            const woodB = THREE.MathUtils.lerp(158, 140, wound.woundAge);
-            shadeR = Math.round(shadeR * (1 - exp) + woodR * exp);
-            shadeG = Math.round(shadeG * (1 - exp) + woodG * exp);
-            shadeB = Math.round(shadeB * (1 - exp) + woodB * exp);
-          }
-        }
-
         const uCoord = (j / segments) * wrapsX;
-        const vCoord = sec.distance / tileH + features.barkOffset;
+        const vCoord = sec.distance / tileH + barkOffset;
         buffers.verts.push(vertex.x, vertex.y, vertex.z);
         buffers.normals.push(normal.x, normal.y, normal.z);
         buffers.uvs.push(uCoord, vCoord);
@@ -682,65 +452,33 @@ export function buildWoodGeometry(skeleton, detail = {}) {
       buffers.colors.push(firstVert.shadeR, firstVert.shadeG, firstVert.shadeB);
     }
 
-    // Emit triangle indices + optional 3D recessed bark chip cavity.
-    const chip = features.chip;
-    const cut = Boolean(chip && chip.threshold < barkDamage);
-    const chipHeight = cut ? chip.height * totalLen : -1;
-    const chipCol = cut ? Math.floor(chip.angle * segments) : -1;
-    if (cut) stats.activeChips++;
-
+    // Emit triangle indices.
     for (let i = 0; i < sampled.length - 1; i++) {
-      const chipOnSpan = cut && sampled[i].distance <= chipHeight && chipHeight < sampled[i + 1].distance;
-      const tipCone = !capTips && !chipOnSpan && !chain.isSnag && i === sampled.length - 2 && sampled[i + 1].radius <= 0.0055;
+      const tipCone = !capTips && i === sampled.length - 2 && sampled[i + 1].radius <= 0.0055;
       for (let j = 0; j < segments; j++) {
         const v1 = indexOffset + i * N + j;
         const v2 = indexOffset + i * N + j + 1;
         const v3 = v1 + N;
         const v4 = v2 + N;
-        if (chipOnSpan && j === chipCol) {
-          const span = Math.max(1e-4, sampled[i + 1].distance - sampled[i].distance);
-          const r = sampled[i].radius;
-          const u = THREE.MathUtils.clamp(chip.angle * segments - j, 0.28, 0.72);
-          const v = THREE.MathUtils.clamp((chipHeight - sampled[i].distance) / span, 0.24, 0.76);
-          const wide = chip.kind === 'scrape';
-          const w = Math.min((wide ? 0.16 : chip.kind === 'split' ? 0.055 : 0.095) * segments, 0.88 * Math.min(u, 1 - u));
-          const h = Math.min((wide ? 0.95 : 1.75) * r / span, 0.90 * Math.min(v, 1 - v));
-          cutBarkChip(buffers, [v1, v2, v4, v3], u, v, w, h, Math.min((wide ? 0.08 : 0.16) * r, 0.28 * h * span), chip);
-        } else if (tipCone) {
-          // Outward CCW winding: (v2 - v1) x (v3 - v1) = (+tangU) x (+t) = +radDir!
-          buffers.indices.push(v1, v2, v3);
-        } else {
-          buffers.indices.push(v1, v2, v3, v2, v4, v3);
-        }
+        // Outward CCW winding: (v2 - v1) x (v3 - v1) = (+tangU) x (+t) = +radDir!
+        if (tipCone) buffers.indices.push(v1, v2, v3);
+        else buffers.indices.push(v1, v2, v3, v2, v4, v3);
       }
     }
 
     // Closed pointed bud on every live tip (outward CCW along +tangent).
-    if (capTips && !chain.isSnag) {
+    if (capTips) {
       const ringStart = indexOffset + (sampled.length - 1) * N;
       const budIdx = buffers.verts.length / 3;
       const end = sampled[sampled.length - 1];
       const axis = frames[frames.length - 1].t;
       buffers.verts.push(end.pos.x + axis.x * end.radius, end.pos.y + axis.y * end.radius, end.pos.z + axis.z * end.radius);
       buffers.normals.push(axis.x, axis.y, axis.z);
-      buffers.uvs.push(0.5 * wrapsX, (end.distance + end.radius) / tileH + features.barkOffset);
+      buffers.uvs.push(0.5 * wrapsX, (end.distance + end.radius) / tileH + barkOffset);
       buffers.colors.push(...buffers.colors.slice(3 * ringStart, 3 * ringStart + 3));
       for (let j = 0; j < segments; j++) buffers.indices.push(budIdx, ringStart + j, ringStart + j + 1);
     }
 
-    // Closed snapped pale-wood end cap on dead lower snags (outward CCW along +tangent).
-    if (chain.isSnag && segments >= 3) {
-      const tipStart = indexOffset + (sampled.length - 1) * N;
-      const capCenterIdx = buffers.verts.length / 3;
-      const tipSec = sampled[sampled.length - 1];
-      buffers.verts.push(tipSec.pos.x, tipSec.pos.y, tipSec.pos.z);
-      buffers.normals.push(tipSec.tangent.x, tipSec.tangent.y, tipSec.tangent.z);
-      buffers.uvs.push(0.5, 0.5);
-      buffers.colors.push(218, 202, 176);
-      for (let j = 0; j < segments; j++) {
-        buffers.indices.push(capCenterIdx, tipStart + j, tipStart + j + 1);
-      }
-    }
   }
 
   const geom = new THREE.BufferGeometry();
@@ -748,7 +486,11 @@ export function buildWoodGeometry(skeleton, detail = {}) {
   geom.setAttribute('normal', new THREE.Float32BufferAttribute(buffers.normals, 3));
   geom.setAttribute('uv', new THREE.Float32BufferAttribute(buffers.uvs, 2));
   geom.setAttribute('color', new THREE.Uint8BufferAttribute(buffers.colors, 3, true));
+  const barkCount = buffers.indices.length;
+  for (const index of buffers.exposed) buffers.indices.push(index);
   geom.setIndex(buffers.indices);
+  geom.addGroup(0, barkCount, WOOD_GROUP.bark);
+  geom.addGroup(barkCount, buffers.exposed.length, WOOD_GROUP.exposed);
   geom.computeBoundingBox();
   geom.computeBoundingSphere();
   geom.userData.woodStats = stats;

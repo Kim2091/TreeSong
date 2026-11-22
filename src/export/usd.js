@@ -4,6 +4,7 @@
  *  - metersPerUnit = 1.0, upAxis = "Y"
  *  - 100% opaque PBR meshes (no alphaTest / alpha cards)
  *  - doubleSided = true on sculpted foliage shells
+ *  - exposed wood as its own mesh and material, with a clamped texture atlas
  *  - per-vertex primvars:displayColor, primvars:surfaceTint (multiplied into ColorTex.scale!), & primvars:st UVs
  *  - Dual UsdPreviewSurface + MaterialX (ND_standard_surface_surfaceshader) thin-walled subsurface scattering
  *    for DCC tools and viewers that read either material model.
@@ -11,6 +12,7 @@
 import * as THREE from 'three';
 import { PATH_TRACED_NORMAL_BLEND } from '../core/foliage.js';
 import { scaledLeafColors } from './leaf-albedo.js';
+import { splitWoodGeometry } from './wood-parts.js';
 
 
 const fmtNum = (n) => Number(n.toPrecision(6)).toString();
@@ -318,9 +320,11 @@ function buildMaterialBlock(name, opts) {
  */
 export function exportUSDA(tree, { texturePaths = {}, geometries = null, leafScale = null } = {}) {
   const barkPaths = texturePaths.bark ?? {};
+  const exposedPaths = texturePaths.exposedWood ?? {};
   const leafPaths = texturePaths.foliage ?? {};
   const woodGeom = geometries?.wood ?? tree.woodMesh.geometry;
   const folGeom = geometries?.foliage ?? tree.foliageMesh.geometry;
+  const { bark, exposed } = splitWoodGeometry(woodGeom);
   const sssCol = tree.foliageMaterial?.userData?.sssColor;
   const sssArr = sssCol ? [sssCol.r, sssCol.g, sssCol.b] : [0.62, 0.72, 0.30];
   const sssStrength = tree.foliageMaterial?.userData?.sssStrength ?? 0.65;
@@ -342,7 +346,10 @@ export function exportUSDA(tree, { texturePaths = {}, geometries = null, leafSca
     `  {\n`,
   );
 
-  writeMeshBlock(parts, 'Wood', woodGeom, tree.woodMaterial, '/TreeSongTree/Looks/BarkMaterial', false, Boolean(barkPaths.color));
+  writeMeshBlock(parts, 'Wood', bark, tree.woodMaterial, '/TreeSongTree/Looks/BarkMaterial', false, Boolean(barkPaths.color));
+  if (exposed) {
+    writeMeshBlock(parts, 'ExposedWood', exposed, tree.exposedWoodMaterial, '/TreeSongTree/Looks/ExposedWoodMaterial', false, Boolean(exposedPaths.color));
+  }
   writeMeshBlock(parts, 'Foliage', folGeom, tree.foliageMaterial, '/TreeSongTree/Looks/FoliageMaterial', true, Boolean(leafPaths.color), leafScale);
 
   parts.push(
@@ -359,6 +366,17 @@ export function exportUSDA(tree, { texturePaths = {}, geometries = null, leafSca
     wrap: 'repeat',
     isFoliage: false,
   }));
+
+  if (exposed) {
+    parts.push(buildMaterialBlock('ExposedWoodMaterial', {
+      colorTex: exposedPaths.color,
+      normalTex: exposedPaths.normal,
+      roughnessTex: exposedPaths.roughness,
+      roughness: 0.9,
+      wrap: 'clamp',
+      isFoliage: false,
+    }));
+  }
 
   parts.push(buildMaterialBlock('FoliageMaterial', {
     colorTex: leafPaths.color,

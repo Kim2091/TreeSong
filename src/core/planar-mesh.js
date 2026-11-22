@@ -46,7 +46,7 @@ function clipEars(points) {
 }
 
 /** Flip interior edges wherever that improves the smallest angle, which yields a constrained Delaunay mesh. */
-function improveEdges(points, tris) {
+export function improveEdges(points, tris) {
   for (let pass = 0; pass < 64; pass++) {
     const edges = new Map();
     tris.forEach((tri, t) => {

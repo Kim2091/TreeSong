@@ -5,6 +5,7 @@
  */
 import * as THREE from 'three';
 import { RNG, curlNoise3D, fbm3D } from './rng.js';
+import { placeSnags } from './trunk-features.js';
 
 const UP = new THREE.Vector3(0, 1, 0);
 const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5));
@@ -823,61 +824,24 @@ export function generateTreeSkeleton(params) {
     });
   }
 
-  // Weathered dead lower snags & self-pruned broken branches on trunk & lower scaffolds.
+  // Dead lower snags on the bole. They are appended last and grown from their own random stream,
+  // so branches and leaves do not depend on them.
   const snagStrength = THREE.MathUtils.clamp(params.bark.deadSnags ?? 0.45, 0, 1);
   if (snagStrength > 0) {
-    const snagRng = rng.fork(909);
-    const snagCount = Math.max(1, Math.round(snagStrength * 5));
-    const hostChains = chains.filter(c => (c.isTrunk || (c.order === 1 && c.baseRadius > 0.08)) && !c.isRoot);
-    for (let i = 0; i < snagCount && hostChains.length > 0; i++) {
-      const host = i < 2 ? chains[0] : snagRng.pick(hostChains);
-      const t = host.isTrunk ? snagRng.range(0.28, 0.78) : snagRng.range(0.18, 0.56);
-      const secIdx = Math.min(host.sections.length - 2, Math.max(1, Math.floor(t * (host.sections.length - 1))));
-      const sec = host.sections[secIdx];
-      if (sec.pos.y < 0.65 || sec.radius < 0.055) continue;
-      const az = snagRng.range(0, Math.PI * 2);
-      const pitch = snagRng.range(0.90, 1.42);
-      const q = new THREE.Quaternion().setFromUnitVectors(UP, sec.tangent);
-      const d0 = new THREE.Vector3(Math.sin(pitch) * Math.cos(az), Math.cos(pitch), Math.sin(pitch) * Math.sin(az)).applyQuaternion(q).normalize();
-      const d1 = d0.clone().add(new THREE.Vector3(snagRng.signed() * 0.38, snagRng.range(-0.35, 0.18), snagRng.signed() * 0.38)).normalize();
-      const len = sec.radius * snagRng.range(1.4, 3.0);
-      const sRad = sec.radius * snagRng.range(0.18, 0.30);
-      const p0 = sec.pos.clone();
-      const p1 = p0.clone().addScaledVector(d0, len * 0.52);
-      const p2 = p1.clone().addScaledVector(d1, len * 0.48);
-      if (p1.y < 0.25 || p2.y < 0.25) continue;
-      const sChain = {
+    const count = Math.max(1, Math.round(snagStrength * 5));
+    for (const snag of placeSnags({ chains, trunkBaseRadius, params, count, rng: rng.fork(909) })) {
+      chains.push({
         id: chains.length,
-        parentChainId: host.id,
-        parentChainDist: sec.distance,
-        parentRadiusAtJoin: sec.radius,
-        parentAxisAtJoin: sec.tangent.clone(),
+        parentChainId: 0,
         isMajorFork: false,
         isTrunk: false,
         isRoot: false,
         isSnag: true,
         isWeeping: false,
         order: 2,
-        baseRadius: sRad,
-        length: len,
-        sections: [
-          { pos: p0, tangent: d0, radius: sRad, distance: 0, nodeId: -1 },
-          { pos: p1, tangent: d0.clone().add(d1).normalize(), radius: sRad * 0.64, distance: len * 0.52, nodeId: -1 },
-          { pos: p2, tangent: d1, radius: sRad * 0.28, distance: len, nodeId: -1 },
-        ],
         junctions: [],
         weldForks: [],
-      };
-      chains.push(sChain);
-      host.junctions.push({
-        t: host.length > 1e-4 ? sec.distance / host.length : 0,
-        dist: sec.distance,
-        sectionIndex: secIdx,
-        worldDir: d0.clone(),
-        childRadius: sRad,
-        ratio: Math.min(1, sRad / Math.max(0.01, sec.radius)),
-        isMajor: false,
-        childChainId: sChain.id,
+        ...snag,
       });
     }
   }

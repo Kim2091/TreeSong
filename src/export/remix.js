@@ -9,6 +9,7 @@ import { BARK_CATALOG, FOLIAGE_CATALOG } from '../core/texture-catalog.js';
 import { LOD_PRESETS } from '../core/tree.js';
 import { foliageNormalsForPathTracing } from './usd.js';
 import { writeUsdc } from './usdc.js';
+import { hasExposedWood, splitWoodGeometry } from './wood-parts.js';
 
 /** Units offered for the Remix export, as meters per unit. */
 export const REMIX_UNITS = Object.freeze({ m: 1, cm: 0.01, in: 0.0254 });
@@ -87,6 +88,11 @@ export function remixTextureSet(params) {
       normal: `bark_${barkPreset}_normal.dds`,
       roughness: `bark_${barkPreset}_roughness.dds`,
     },
+    exposedWood: {
+      albedo: 'exposed_wood_albedo.dds',
+      normal: 'exposed_wood_normal.dds',
+      roughness: 'exposed_wood_roughness.dds',
+    },
     leaf: {
       albedo: `leaf_${speciesId}_albedo.dds`,
       transmittance: `leaf_${speciesId}_transmittance.dds`,
@@ -97,9 +103,10 @@ export function remixTextureSet(params) {
   };
 }
 
-/** All DDS file names in a texture set. */
-export function remixTextureFiles(set) {
-  return [...Object.values(set.bark), ...Object.values(set.leaf)].filter(Boolean);
+/** The DDS file names that an export needs from a texture set. */
+export function remixTextureFiles(set, { exposedWood = true } = {}) {
+  const materials = exposedWood ? [set.bark, set.exposedWood, set.leaf] : [set.bark, set.leaf];
+  return materials.flatMap(files => Object.values(files ?? {})).filter(Boolean);
 }
 
 /** Triangle corner indices as int32. A 32-bit index buffer is shared, not copied. */
@@ -203,12 +210,11 @@ function meshPrim({ name, geometry, materialPath, doubleSided, frame, normals, s
   };
 }
 
-function materialPrim({ name, textures, leaf }) {
+function materialPrim({ name, textures, wrap, thinOpaque = false }) {
   const input = (inputName, typeName, value) => ({ name: `inputs:${inputName}`, typeName, value });
   const tex = (inputName, file) => (file
     ? [{ ...input(inputName, 'asset', `./textures/${file}`), colorSpace: 'auto' }]
     : []);
-  const wrap = leaf ? WRAP_CLAMP : WRAP_REPEAT;
   const shader = {
     name: 'Shader',
     typeName: 'Shader',
@@ -219,7 +225,7 @@ function materialPrim({ name, textures, leaf }) {
       ...tex('diffuse_texture', textures.albedo),
       ...tex('normalmap_texture', textures.normal),
       ...tex('reflectionroughness_texture', textures.roughness),
-      ...(leaf ? [
+      ...(thinOpaque ? [
         ...tex('subsurface_transmittance_texture', textures.transmittance),
         // A measurement distance above zero makes the material thin-opaque (transmissive).
         input('subsurface_measurement_distance', 'float', 0.01),
@@ -256,6 +262,7 @@ export function buildRemixAsset(tree, geometries, opts = {}) {
   const frame = { zUp: upAxis === 'Z', scale: 1 / metersPerUnit };
   const { wood, foliage } = geometries;
   const { name, seed } = tree.params;
+  const { bark, exposed } = splitWoodGeometry(wood);
 
   return {
     defaultPrim: 'TreeSongTree',
@@ -269,13 +276,22 @@ export function buildRemixAsset(tree, geometries, opts = {}) {
       children: [
         meshPrim({
           name: 'Wood',
-          geometry: wood,
+          geometry: bark,
           materialPath: '/TreeSongTree/Looks/Bark',
           doubleSided: false,
           frame,
-          normals: wood.attributes.normal,
-          st: woodSt(wood),
+          normals: bark.attributes.normal,
+          st: woodSt(bark),
         }),
+        ...(exposed ? [meshPrim({
+          name: 'ExposedWood',
+          geometry: exposed,
+          materialPath: '/TreeSongTree/Looks/ExposedWood',
+          doubleSided: false,
+          frame,
+          normals: exposed.attributes.normal,
+          st: woodSt(exposed),
+        })] : []),
         meshPrim({
           name: 'Foliage',
           geometry: foliage,
@@ -289,8 +305,9 @@ export function buildRemixAsset(tree, geometries, opts = {}) {
           name: 'Looks',
           typeName: 'Scope',
           children: [
-            materialPrim({ name: 'Bark', textures: textures.bark, leaf: false }),
-            materialPrim({ name: 'Leaves', textures: textures.leaf, leaf: true }),
+            materialPrim({ name: 'Bark', textures: textures.bark, wrap: WRAP_REPEAT }),
+            ...(exposed ? [materialPrim({ name: 'ExposedWood', textures: textures.exposedWood, wrap: WRAP_CLAMP })] : []),
+            materialPrim({ name: 'Leaves', textures: textures.leaf, wrap: WRAP_CLAMP, thinOpaque: true }),
           ],
         },
       ],
@@ -340,12 +357,23 @@ function remixPreset(quality) {
  */
 function buildAssetLayer(tree, { preset, geometries, ...options }) {
   const built = geometries ? null : tree.buildGeometries(preset);
+  const source = geometries ?? built;
   try {
-    return { layer: buildRemixAsset(tree, geometries ?? built, options), stats: built?.stats ?? null };
+    return {
+      layer: buildRemixAsset(tree, source, options),
+      stats: built?.stats ?? null,
+      exposedWood: hasExposedWood(source.wood),
+    };
   } finally {
     built?.wood.dispose();
     built?.foliage.dispose();
   }
+}
+
+/** Build and serialize the asset, so that only its bytes are held while the textures are built. */
+function buildAssetFile(tree, options) {
+  const { layer, stats, exposedWood } = buildAssetLayer(tree, options);
+  return { bytes: writeUsdc(layer), stats, exposedWood };
 }
 
 /**
@@ -367,7 +395,17 @@ export async function buildRemixMod(tree, opts = {}) {
   const textures = remixTextureSet(tree.params);
   warnings.push(...textures.warnings);
 
-  const files = remixTextureFiles(textures);
+  const upAxis = opts.upAxis === 'Z' ? 'Z' : 'Y';
+  const metersPerUnit = Number(opts.metersPerUnit) > 0 ? Number(opts.metersPerUnit) : 1;
+  const assetName = String(opts.assetName ?? `${tree.params.id}_s${tree.params.seed}`).replace(/[^A-Za-z0-9_.-]+/g, '_');
+  const assetPath = `assets/${assetName}.usdc`;
+
+  // The geometry decides whether the exposed wood textures are needed, so the asset comes first.
+  const { bytes: assetBytes, stats, exposedWood } = buildAssetFile(tree, {
+    preset, geometries: opts.geometries, upAxis, metersPerUnit, textures,
+  });
+
+  const files = remixTextureFiles(textures, { exposedWood });
   const loaded = [];
   for (let i = 0; i < files.length; i++) {
     const file = files[i];
@@ -383,13 +421,7 @@ export async function buildRemixMod(tree, opts = {}) {
     loaded.push(bytes);
   }
 
-  const upAxis = opts.upAxis === 'Z' ? 'Z' : 'Y';
-  const metersPerUnit = Number(opts.metersPerUnit) > 0 ? Number(opts.metersPerUnit) : 1;
-  const assetName = String(opts.assetName ?? `${tree.params.id}_s${tree.params.seed}`).replace(/[^A-Za-z0-9_.-]+/g, '_');
-  const assetPath = `assets/${assetName}.usdc`;
-
-  const { layer, stats } = buildAssetLayer(tree, { preset, geometries: opts.geometries, upAxis, metersPerUnit, textures });
-  const entries = [{ name: assetPath, data: writeUsdc(layer) }];
+  const entries = [{ name: assetPath, data: assetBytes }];
   files.forEach((file, i) => entries.push({ name: `assets/textures/${file}`, data: loaded[i] }));
 
   let modIncluded = false;

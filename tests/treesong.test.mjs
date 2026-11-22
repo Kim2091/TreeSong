@@ -5,10 +5,15 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import * as THREE from 'three';
+import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
 import { SPECIES_LIST, LeafShape } from '../src/core/species.js';
 import { TreeSongTree, LOD_PRESETS, REALTIME_LOD_KEYS } from '../src/core/tree.js';
 import { getLeafTemplates, PATH_TRACED_NORMAL_BLEND } from '../src/core/foliage.js';
-import { BARK_CATALOG, classifyPbrFiles, getBundledBarkUrls, getBundledFoliageUrls } from '../src/core/texture-catalog.js';
+import {
+  BARK_CATALOG, classifyPbrFiles, getBundledBarkUrls, getBundledFoliageUrls, getExposedWoodUrls,
+} from '../src/core/texture-catalog.js';
+import { EXPOSED_WOOD_SIZE, EXPOSED_WOOD_TILES, WOOD_GROUP, exposedWoodUv } from '../src/core/exposed-wood.js';
+import { hasExposedWood, splitWoodGeometry } from '../src/export/wood-parts.js';
 import { exportGLB } from '../src/export/glb.js';
 import { exportUSDA, foliageNormalsForPathTracing } from '../src/export/usd.js';
 import { createZip } from '../src/export/zip.js';
@@ -19,11 +24,57 @@ import {
   REMIX_QUALITY, buildRemixAsset, buildRemixMod, leafAtlasTileBounds, normalizeAnchorHash, remixTextureSet,
 } from '../src/export/remix.js';
 import {
-  DXGI_BC1_UNORM, DXGI_BC5_UNORM, buildRemixTextureJob, createRemixTextureProvider, decodeBC1, decodeBC5,
+  DXGI_BC1_UNORM, DXGI_BC1_UNORM_SRGB, DXGI_BC5_UNORM, buildRemixTextureJob, createRemixTextureProvider, decodeBC1, decodeBC5,
   encodeBC1, encodeBC5, encodeDds, mipCount, parseDds,
 } from '../src/export/remix-textures.js';
 
 const PUBLIC_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../public');
+
+/**
+ * Wood of `triangles.bark` plus `triangles.exposed` separate triangles with a group per material.
+ * `interleave` alternates the vertices of both materials in the pool.
+ */
+function syntheticWood({ bark = 4, exposed = 2, groups = true, interleave = false } = {}) {
+  const triangles = bark + exposed;
+  const slots = Array.from({ length: triangles }, (_, t) => t);
+  if (interleave) slots.sort((a, b) => (a < bark ? a : a - bark) - (b < bark ? b : b - bark));
+  const position = new Float32Array(triangles * 9);
+  const normal = new Float32Array(triangles * 9);
+  const uv = new Float32Array(triangles * 6);
+  const color = new Uint8Array(triangles * 9).fill(255);
+  const index = new Uint16Array(triangles * 3);
+  for (let t = 0; t < triangles; t++) {
+    const isExposed = t >= bark;
+    const slot = slots.indexOf(t);
+    for (let k = 0; k < 3; k++) {
+      const v = slot * 3 + k;
+      position.set([t + (k === 1 ? 0.5 : 0), 1 + (k === 2 ? 0.75 : 0), t * 0.25], v * 3);
+      normal.set([0, 0, 1], v * 3);
+      const st = [k === 1 ? 1 : 0, k === 2 ? 1 : 0];
+      uv.set(isExposed ? exposedWoodUv('scar', ...st) : [st[0], st[1] * 3], v * 2);
+      index[t * 3 + k] = v;
+    }
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.BufferAttribute(position, 3));
+  geometry.setAttribute('normal', new THREE.BufferAttribute(normal, 3));
+  geometry.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  geometry.setAttribute('color', new THREE.BufferAttribute(color, 3, true));
+  geometry.setIndex(new THREE.BufferAttribute(index, 1));
+  if (groups) {
+    geometry.addGroup(0, bark * 3, WOOD_GROUP.bark);
+    geometry.addGroup(bark * 3, exposed * 3, WOOD_GROUP.exposed);
+  }
+  return geometry;
+}
+
+const linear = (v) => (v / 255 <= 0.04045 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4);
+const luminance = (c) => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+
+function parseGlb(glb) {
+  const jsonLength = new DataView(glb).getUint32(12, true);
+  return JSON.parse(new TextDecoder().decode(new Uint8Array(glb, 20, jsonLength)));
+}
 
 function assertGeometryFinite(geom, label) {
   const pos = geom.attributes.position.array;
@@ -228,16 +279,20 @@ test('PolyHaven, FreePBR, and DirectX bark filename auto-classifier works accura
 test('GLB binary exporter embeds PBR textures and RTX Remix USD ZIP bundles textures cleanly', async () => {
   const tree = new TreeSongTree('cherry_blossom');
   tree.rebuild(LOD_PRESETS.lod2);
+  tree.woodMesh.geometry.dispose();
+  tree.woodMesh.geometry = syntheticWood({ bark: 40, exposed: 8 });
 
   const barkUrls = getBundledBarkUrls(tree.params.bark.preset, path.join(PUBLIC_DIR, 'textures/bark'));
   const leafUrls = getBundledFoliageUrls(tree.params.foliage.shape, path.join(PUBLIC_DIR, 'textures/foliage'));
+  const woodUrls = getExposedWoodUrls(path.join(PUBLIC_DIR, 'textures/wood'));
   const loadSlot = (p) => ({ bytes: new Uint8Array(fs.readFileSync(p)), mimeType: 'image/jpeg', name: path.basename(p, path.extname(p)) });
   const glbTextures = {
     bark: { color: loadSlot(barkUrls.color), normal: loadSlot(barkUrls.normal), roughness: loadSlot(barkUrls.roughness) },
+    exposedWood: { color: loadSlot(woodUrls.color), normal: loadSlot(woodUrls.normal), roughness: loadSlot(woodUrls.roughness) },
     foliage: { color: loadSlot(leafUrls.color), normal: loadSlot(leafUrls.normal), roughness: loadSlot(leafUrls.roughness) },
   };
 
-  // GLB binary check with all 6 PBR textures embedded
+  // GLB binary check with all 9 PBR textures embedded
   const glbBuf = await exportGLB(tree, { binary: true, textures: glbTextures });
   const view = new DataView(glbBuf);
   const magic = String.fromCharCode(view.getUint8(0), view.getUint8(1), view.getUint8(2), view.getUint8(3));
@@ -247,11 +302,23 @@ test('GLB binary exporter embeds PBR textures and RTX Remix USD ZIP bundles text
   const jsonLen = view.getUint32(12, true);
   const jsonStr = new TextDecoder().decode(new Uint8Array(glbBuf, 20, jsonLen));
   const gltf = JSON.parse(jsonStr);
-  assert.equal(gltf.meshes.length, 2, 'GLB should contain 2 meshes (Wood + Foliage)');
+  assert.equal(gltf.meshes.length, 3, 'GLB should contain 3 meshes (Wood + ExposedWood + Foliage)');
   assert.ok(gltf.nodes.some(n => n.name === 'Wood' && n.mesh !== undefined), 'GLB missing Wood node');
   assert.ok(gltf.nodes.some(n => n.name === 'Foliage' && n.mesh !== undefined), 'GLB missing Foliage node');
-  assert.equal(gltf.images.length, 6, 'GLB should embed all 6 PBR texture images (3 bark + 3 foliage)');
-  assert.equal(gltf.textures.length, 6, 'GLB should reference all 6 PBR textures');
+  assert.equal(gltf.images.length, 9, 'GLB should embed all 9 PBR texture images (3 bark + 3 wood + 3 foliage)');
+  assert.equal(gltf.textures.length, 9, 'GLB should reference all 9 PBR textures');
+  for (const [node, material, verts] of [['Wood', 'BarkMaterial', 120], ['ExposedWood', 'ExposedWoodMaterial', 24]]) {
+    const { primitives } = gltf.meshes[gltf.nodes.find(n => n.name === node).mesh];
+    assert.equal(primitives.length, 1);
+    assert.equal(gltf.materials[primitives[0].material].name, material);
+    assert.equal(gltf.accessors[primitives[0].attributes.POSITION].count, verts, `${node} is compact`);
+  }
+  const woodMat = gltf.materials.find(m => m.name === 'ExposedWoodMaterial');
+  for (const slot of [woodMat.pbrMetallicRoughness.baseColorTexture, woodMat.normalTexture, woodMat.pbrMetallicRoughness.metallicRoughnessTexture]) {
+    assert.ok(slot, 'ExposedWoodMaterial is missing a map');
+    const { wrapS, wrapT } = gltf.samplers[gltf.textures[slot.index].sampler];
+    assert.deepEqual([wrapS, wrapT], [33071, 33071], 'the atlas clamps');
+  }
   const barkMat = gltf.materials.find(m => m.name === 'BarkMaterial');
   const folMat = gltf.materials.find(m => m.name === 'FoliageMaterial');
   assert.ok(barkMat?.pbrMetallicRoughness?.baseColorTexture, 'BarkMaterial missing embedded baseColorTexture');
@@ -265,6 +332,11 @@ test('GLB binary exporter embeds PBR textures and RTX Remix USD ZIP bundles text
   const usdBytes = exportUSDA(tree, {
     texturePaths: {
       bark: { color: 'textures/sakura_bark_diff_1k.jpg', normal: 'textures/sakura_bark_nor_gl_1k.jpg', roughness: 'textures/sakura_bark_rough_1k.jpg' },
+      exposedWood: {
+        color: 'textures/exposed_wood_Color.jpg',
+        normal: 'textures/exposed_wood_NormalGL.jpg',
+        roughness: 'textures/exposed_wood_Roughness.jpg',
+      },
       foliage: {
         color: 'textures/cherry_blossom_Color.jpg',
         normal: 'textures/cherry_blossom_NormalGL.jpg',
@@ -290,6 +362,11 @@ test('GLB binary exporter embeds PBR textures and RTX Remix USD ZIP bundles text
   assert.ok(usda.includes('bool inputs:thin_walled = true'));
   assert.ok(usda.includes('@textures/sakura_bark_diff_1k.jpg@'));
   assert.ok(usda.includes('@textures/cherry_blossom_Subsurface.png@'));
+  assert.ok(usda.includes('def Mesh "ExposedWood"'));
+  assert.ok(usda.includes('rel material:binding = </TreeSongTree/Looks/ExposedWoodMaterial>'));
+  const woodLook = usda.slice(usda.indexOf('def Material "ExposedWoodMaterial"'), usda.indexOf('def Material "FoliageMaterial"'));
+  for (const file of ['Color', 'NormalGL', 'Roughness']) assert.ok(woodLook.includes(`@textures/exposed_wood_${file}.jpg@`));
+  assert.ok(woodLook.includes('token inputs:wrapS = "clamp"') && !woodLook.includes('"repeat"'));
 
   const zipBytes = createZip([
     { name: 'cherry_blossom.usd', data: usdBytes },
@@ -518,6 +595,215 @@ test('Remix presets keep nearly all leaf sites and build midrib crease templates
   tree.dispose();
 });
 
+test('exposed wood splits into compact meshes, and wood without it is left as it is', () => {
+  for (const interleave of [false, true]) {
+    const wood = syntheticWood({ bark: 3, exposed: 3, interleave });
+    assert.ok(hasExposedWood(wood));
+    const { bark, exposed } = splitWoodGeometry(wood);
+    for (const [part, group] of [[bark, wood.groups[0]], [exposed, wood.groups[1]]]) {
+      assert.equal(part.index.count, group.count);
+      assert.equal(part.attributes.position.count, 9, 'only the used vertices');
+      assert.equal(part.attributes.color.normalized, true);
+      for (let i = 0; i < group.count; i++) {
+        const from = wood.index.getX(group.start + i);
+        const to = part.index.getX(i);
+        for (const name of ['position', 'normal', 'uv', 'color']) {
+          for (let c = 0; c < wood.attributes[name].itemSize; c++) {
+            assert.equal(part.attributes[name].getComponent(to, c), wood.attributes[name].getComponent(from, c), name);
+          }
+        }
+      }
+    }
+  }
+  for (const wood of [syntheticWood({ exposed: 0 }), syntheticWood({ groups: false })]) {
+    assert.ok(!hasExposedWood(wood));
+    const { bark, exposed } = splitWoodGeometry(wood);
+    assert.equal(bark, wood);
+    assert.equal(exposed, null);
+  }
+});
+
+test('wood has a bark and an exposed wood material, and the tint colors only bark', () => {
+  const tree = new TreeSongTree('white_oak', { bark: { tint: 0x804020 } });
+  tree.rebuild(LOD_PRESETS.lod2);
+  assert.equal(tree.woodMesh.material, tree.woodMaterials);
+  assert.equal(tree.woodMaterials[WOOD_GROUP.bark].name, 'BarkMaterial');
+  assert.equal(tree.woodMaterials[WOOD_GROUP.exposed].name, 'ExposedWoodMaterial');
+  assert.equal(tree.woodMaterial.color.getHex(), 0x804020);
+  assert.equal(tree.exposedWoodMaterial.color.getHex(), 0xffffff);
+  assert.ok(tree.woodMaterials.every(m => m.userData.treeHeight === tree.params.height && m.onBeforeCompile));
+
+  const { groups, index } = tree.woodMesh.geometry;
+  assert.equal(groups.reduce((total, g) => total + g.count, 0), index.count, 'every triangle is drawn');
+  const disposed = [];
+  for (const m of tree.woodMaterials) m.addEventListener('dispose', () => disposed.push(m.name));
+  tree.dispose();
+  assert.deepEqual(disposed, ['BarkMaterial', 'ExposedWoodMaterial']);
+});
+
+test('every export omits exposed wood when there is none', async () => {
+  const tree = new TreeSongTree('ginkgo');
+  tree.rebuild(LOD_PRESETS.lod2);
+  for (const wood of [syntheticWood({ exposed: 0 }), syntheticWood({ groups: false })]) {
+    tree.woodMesh.geometry = wood;
+    const geometries = { wood, foliage: tree.foliageMesh.geometry };
+    const layer = buildRemixAsset(tree, geometries);
+    assert.ok(!JSON.stringify(layer.prims, (key, v) => (ArrayBuffer.isView(v) ? null : v)).includes('ExposedWood'));
+    const { entries } = await buildRemixMod(tree, { textures: fakeDds, geometries });
+    assert.ok(!entries.some(e => e.name.includes('exposed_wood')));
+    assert.ok(!new TextDecoder().decode(exportUSDA(tree)).includes('ExposedWood'));
+    const gltf = parseGlb(await exportGLB(tree));
+    assert.deepEqual(gltf.materials.map(m => m.name).sort(), ['BarkMaterial', 'FoliageMaterial']);
+    assert.equal(gltf.meshes.length, 2);
+  }
+  tree.dispose();
+});
+
+test('RTX Remix exposed wood: own mesh, clamped opaque material and three DDS files', async () => {
+  const tree = new TreeSongTree('silver_birch');
+  const built = tree.buildGeometries(LOD_PRESETS.lod2);
+  const geometries = { wood: syntheticWood({ bark: 5, exposed: 3, interleave: true }), foliage: built.foliage };
+  const layer = buildRemixAsset(tree, geometries, { upAxis: 'Z' });
+  const get = usdPath => findSpec(layer, `/TreeSongTree/${usdPath}`);
+  for (const [mesh, material, triangles] of [['Wood', 'Bark', 5], ['ExposedWood', 'ExposedWood', 3]]) {
+    assert.equal(get(`${mesh}.faceVertexIndices`).value.length, triangles * 3);
+    assert.equal(get(`${mesh}.points`).value.length, triangles * 9, `${mesh} is compact`);
+    assert.equal(get(`${mesh}.doubleSided`).value, false);
+    assert.equal(get(`${mesh}.material:binding`).target, `/TreeSongTree/Looks/${material}`);
+  }
+  const { u0, u1 } = EXPOSED_WOOD_TILES.scar;
+  const st = get('ExposedWood.primvars:st').value;
+  for (let i = 0; i < st.length; i += 2) assert.ok(st[i] > u0 && st[i] < u1, 'exposed st stays in its tile');
+
+  const input = name => get(`Looks/ExposedWood/Shader.inputs:${name}`);
+  assert.equal(input('diffuse_texture').value, './textures/exposed_wood_albedo.dds');
+  assert.equal(input('normalmap_texture').value, './textures/exposed_wood_normal.dds');
+  assert.equal(input('reflectionroughness_texture').value, './textures/exposed_wood_roughness.dds');
+  assert.deepEqual([input('wrap_mode_u').value, input('wrap_mode_v').value], [0, 0]);
+  assert.equal(input('subsurface_measurement_distance'), undefined, 'exposed wood is not thin-opaque');
+
+  tree.params.bark.preset = 'custom_dropped_bark_123';
+  const { entries } = await buildRemixMod(tree, { textures: fakeDds, geometries });
+  assert.deepEqual(entries.map(e => e.name).filter(n => n.includes('exposed_wood')), [
+    'assets/textures/exposed_wood_albedo.dds', 'assets/textures/exposed_wood_normal.dds', 'assets/textures/exposed_wood_roughness.dds',
+  ]);
+  built.wood.dispose();
+  built.foliage.dispose();
+  tree.dispose();
+});
+
+test('GLB with several LODs names the exposed wood meshes and shares one material', async () => {
+  const tree = new TreeSongTree('wild_cherry');
+  const root = new THREE.Group();
+  for (const key of ['LOD0', 'LOD1']) {
+    const lod = new THREE.Group();
+    lod.name = key;
+    const wood = new THREE.Mesh(syntheticWood(), tree.woodMaterials);
+    wood.name = `Wood_${key}`;
+    lod.add(wood);
+    root.add(lod);
+  }
+  const gltf = parseGlb(await exportGLB(root));
+  assert.equal(gltf.materials.length, 2);
+  for (const key of ['LOD0', 'LOD1']) {
+    const children = gltf.nodes.find(n => n.name === key).children.map(i => gltf.nodes[i].name);
+    assert.deepEqual(children, [`Wood_${key}`, `ExposedWood_${key}`]);
+  }
+  tree.dispose();
+});
+
+test('GLB texture coordinates have v down, so raw and preview images both land upright', async () => {
+  const tree = new TreeSongTree('silver_birch');
+  const wood = new THREE.Mesh(syntheticWood({ bark: 1, exposed: 1 }), tree.woodMaterials);
+  wood.name = 'Wood';
+  const glb = await exportGLB(wood);
+  const gltf = parseGlb(glb);
+  const bin = 20 + new DataView(glb).getUint32(12, true) + 8;
+  const { primitives } = gltf.meshes[gltf.nodes.find(n => n.name === 'ExposedWood').mesh];
+  const accessor = gltf.accessors[primitives[0].attributes.TEXCOORD_0];
+  const view = gltf.bufferViews[accessor.bufferView];
+  const uv = new Float32Array(glb, bin + (view.byteOffset ?? 0) + (accessor.byteOffset ?? 0), accessor.count * 2);
+  const source = splitWoodGeometry(wood.geometry).exposed.attributes.uv;
+  for (let i = 0; i < accessor.count; i++) {
+    assert.equal(uv[i * 2], source.getX(i));
+    assert.ok(Math.abs(uv[i * 2 + 1] - (1 - source.getY(i))) < 1e-6, 'v points down the image');
+  }
+
+  // The exporter flips any image whose texture still has flipY, which would undo the conversion.
+  const seen = [];
+  const parse = GLTFExporter.prototype.parseAsync;
+  GLTFExporter.prototype.parseAsync = function (root) {
+    root.traverse(node => node.isMesh && seen.push(node.material.map, node.material.normalMap, node.material.roughnessMap));
+    return Promise.resolve(new ArrayBuffer(4));
+  };
+  try {
+    for (const material of tree.woodMaterials) {
+      material.map = new THREE.Texture();
+      material.normalMap = new THREE.Texture();
+      material.roughnessMap = new THREE.Texture();
+    }
+    await exportGLB(wood);
+    tree.woodMaterial.normalScale.set(1, -1);
+    await exportGLB(wood, { textures: { bark: { normal: { bytes: new Uint8Array(4) } } } });
+  } finally {
+    GLTFExporter.prototype.parseAsync = parse;
+  }
+  assert.equal(seen.length, 12);
+  assert.equal(seen[7], null, 'a DirectX bark normal gives way to the converted map');
+  assert.ok(seen[10], 'the exposed wood normal stays');
+  assert.ok(seen.every(texture => !texture || texture.flipY === false), 'export textures are not flipped');
+  assert.equal(tree.exposedWoodMaterial.map.flipY, true, 'the preview texture is untouched');
+  tree.dispose();
+});
+
+test('exposed wood atlas: albedo ranges, and DDS normals are DirectX octahedral', async () => {
+  const urls = getExposedWoodUrls(path.join(PUBLIC_DIR, 'textures/wood'));
+  const [color, normal] = [urls.color, urls.normal].map(decodeImageFile);
+  const roughness = decodeImageFile(urls.roughness);
+  for (const image of [color, normal, roughness]) {
+    assert.deepEqual([image.width, image.height], [EXPOSED_WOOD_SIZE, EXPOSED_WOOD_SIZE]);
+  }
+  const ranges = { scar: [0.16, 0.26], deadwood: [0.14, 0.22], fracture: [0.16, 0.28], rot: [0.02, 0.06], tornBark: [0.05, 0.14] };
+  for (const [tile, [lo, hi]] of Object.entries(ranges)) {
+    const [u0, v0] = exposedWoodUv(tile, 0, 0);
+    const [u1, v1] = exposedWoodUv(tile, 1, 1);
+    const sum = [0, 0, 0];
+    let n = 0;
+    for (let y = Math.round((1 - v1) * EXPOSED_WOOD_SIZE); y < Math.round((1 - v0) * EXPOSED_WOOD_SIZE); y++) {
+      for (let x = Math.round(u0 * EXPOSED_WOOD_SIZE); x < Math.round(u1 * EXPOSED_WOOD_SIZE); x++) {
+        for (let c = 0; c < 3; c++) sum[c] += linear(color.data[(y * EXPOSED_WOOD_SIZE + x) * 4 + c]);
+        n++;
+      }
+    }
+    const mean = luminance(sum) / n;
+    assert.ok(mean >= lo && mean <= hi, `${tile} albedo luminance ${mean}`);
+  }
+
+  const provider = createNodeRemixTextureProvider(path.join(PUBLIC_DIR, 'textures'));
+  const albedo = parseDds(await provider.get('exposed_wood_albedo.dds'));
+  const rough = parseDds(await provider.get('exposed_wood_roughness.dds'));
+  const dds = await provider.get('exposed_wood_normal.dds');
+  const header = parseDds(dds);
+  assert.deepEqual([albedo.width, albedo.mips, albedo.dxgi], [1024, 9, DXGI_BC1_UNORM_SRGB]);
+  assert.deepEqual([rough.width, rough.mips, rough.dxgi], [1024, 9, DXGI_BC1_UNORM]);
+  assert.deepEqual([header.width, header.height, header.mips, header.dxgi], [1024, 1024, 9, DXGI_BC5_UNORM]);
+  const rg = decodeBC5(dds, 1024, 1024, header.levels[0].offset);
+  let error = 0;
+  let count = 0;
+  for (let i = 0; i < 1024 * 1024; i += 7) {
+    const [x, y, z] = [0, 1, 2].map(c => normal.data[i * 4 + c] / 255 * 2 - 1);
+    const px = rg[i * 2] / 255 * 2 - 1;
+    const py = rg[i * 2 + 1] / 255 * 2 - 1;
+    const ox = (px + py) / 2;
+    const oy = (px - py) / 2;
+    const oz = 1 - Math.abs(ox) - Math.abs(oy);
+    const dot = (x * ox - y * oy + z * oz) / (Math.hypot(x, y, z) * Math.hypot(ox, oy, oz));
+    error += Math.acos(Math.min(1, dot));
+    count++;
+  }
+  assert.ok((error / count) * 180 / Math.PI < 2.5, `mean normal error ${(error / count) * 180 / Math.PI} degrees`);
+});
+
 /** A flat RGBA image of `width` x `height`. */
 function flatImage(width, height, r, g, b) {
   const data = new Uint8ClampedArray(width * height * 4);
@@ -609,8 +895,6 @@ test('BC1 and BC5 encoders round-trip flat colors and gradients within a small e
   assert.deepEqual([hd.width, hd.height, hd.mips, hd.dxgi], [16, 16, 3, DXGI_BC5_UNORM]);
 });
 
-const linear = (v) => (v / 255 <= 0.04045 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4);
-const luminance = (c) => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
 const meanLinear = ({ data }) => {
   const sum = [0, 0, 0];
   for (let i = 0; i < data.length; i += 4) for (let c = 0; c < 3; c++) sum[c] += linear(data[i + c]);

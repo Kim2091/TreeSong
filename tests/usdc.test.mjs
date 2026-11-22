@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { TreeSongTree, LOD_PRESETS } from '../src/core/tree.js';
 import { writeUsdc } from '../src/export/usdc.js';
 import { buildRemixAsset, buildRemixMod } from '../src/export/remix.js';
+import { WOOD_GROUP } from '../src/core/exposed-wood.js';
 
 const SPEC_ATTRIBUTE = 1;
 const SPEC_PRIM = 6;
@@ -264,6 +265,27 @@ test('usdc: a Remix asset round-trips every spec, field and value', () => {
   }
   geometries.wood.dispose();
   geometries.foliage.dispose();
+  tree.dispose();
+});
+
+test('usdc: exposed wood round-trips as a compact mesh with its own material', () => {
+  const tree = new TreeSongTree('white_oak');
+  const { wood, foliage } = tree.buildGeometries(LOD_PRESETS.lod2);
+  const third = Math.floor(wood.index.count / 9) * 3;
+  wood.clearGroups();
+  wood.addGroup(0, wood.index.count - third, WOOD_GROUP.bark);
+  wood.addGroup(wood.index.count - third, third, WOOD_GROUP.exposed);
+  for (const upAxis of ['Y', 'Z']) {
+    const layer = buildRemixAsset(tree, { wood, foliage }, { upAxis });
+    const specs = readUsdc(writeUsdc(layer));
+    assertLayer(specs, layer);
+    const mesh = name => specs.get(`/TreeSongTree/ExposedWood.${name}`).fields;
+    assert.equal(mesh('faceVertexIndices').default.length, third);
+    assert.ok(mesh('points').default.length < wood.attributes.position.array.length);
+    assert.deepEqual(mesh('material:binding').targetPaths, ['/TreeSongTree/Looks/ExposedWood']);
+  }
+  wood.dispose();
+  foliage.dispose();
   tree.dispose();
 });
 

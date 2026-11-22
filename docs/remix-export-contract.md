@@ -16,12 +16,18 @@ The asset has this layout:
 
 ```
 /TreeSongTree              Xform, kind = component, the default prim
-  Wood                     Mesh, single-sided, bound to Looks/Bark
+  Wood                     Mesh, single-sided, bark only, bound to Looks/Bark
+  ExposedWood              Mesh, single-sided, bound to Looks/ExposedWood, optional
   Foliage                  Mesh, double-sided, bound to Looks/Leaves
   Looks                    Scope
-    Bark, Leaves           Material, outputs:mdl:surface connected to Shader.outputs:out
+    Bark, ExposedWood,
+    Leaves                 Material, outputs:mdl:surface connected to Shader.outputs:out
       Shader               Shader, AperturePBR_Opacity
 ```
+
+The wood geometry has a group per material (`WOOD_GROUP` in `src/core/exposed-wood.js`). Each group
+becomes its own mesh with only the vertices it uses. When the exposed group is empty or absent,
+`ExposedWood`, its material and its three DDS files are all left out.
 
 Meshes are right-handed triangle lists without subdivision:
 
@@ -36,15 +42,15 @@ Meshes are right-handed triangle lists without subdivision:
 Shader constants must keep these types, because the runtime takes the value from the `VtValue`
 without conversion. It reads the `int` wrap modes as `uint8_t`, which is their low byte.
 
-| Input | Type | Bark | Leaves |
-|---|---|---|---|
-| `*_texture` | `asset`, colorSpace auto | 3 maps | 4 maps |
-| `subsurface_measurement_distance` | `float` | | 0.01 |
-| `subsurface_single_scattering_albedo` | `color3f` | | (0.7, 0.8, 0.45) |
-| `metallic_constant` | `float` | 0 | 0 |
-| `opacity_constant` | `float` | 1 | 1 |
-| `use_legacy_alpha_state`, `blend_enabled` | `bool` | false | false |
-| `wrap_mode_u`, `wrap_mode_v` | `int` | 1 (repeat) | 0 (clamp) |
+| Input | Type | Bark | ExposedWood | Leaves |
+|---|---|---|---|---|
+| `*_texture` | `asset`, colorSpace auto | 3 maps | 3 maps | 4 maps |
+| `subsurface_measurement_distance` | `float` | | | 0.01 |
+| `subsurface_single_scattering_albedo` | `color3f` | | | (0.7, 0.8, 0.45) |
+| `metallic_constant` | `float` | 0 | 0 | 0 |
+| `opacity_constant` | `float` | 1 | 1 | 1 |
+| `use_legacy_alpha_state`, `blend_enabled` | `bool` | false | false | false |
+| `wrap_mode_u`, `wrap_mode_v` | `int` | 1 (repeat) | 0 (clamp) | 0 (clamp) |
 
 The stage sets `upAxis` and `metersPerUnit`. Positions are already converted to both, so the prims
 have no transforms.
@@ -88,7 +94,7 @@ The RTX Remix runtime ([reference source](https://github.com/RemixProjGroup/dxvk
 ## Generation
 
 The DDS files are built on demand during a Remix export, from the bundled sources in
-`public/textures/foliage/` and `public/textures/bark/`, and cached by file name for the rest of the
+`public/textures/foliage/`, `public/textures/bark/` and `public/textures/wood/`, and cached by file name for the rest of the
 browser session or CLI run. Nothing is prebuilt or stored in the repo.
 
 - Browser: `src/app/remix-textures-browser.js` builds them in a module worker
@@ -157,6 +163,29 @@ Per bark preset (`<preset>` = `BARK_CATALOG` key):
 - `bark_<preset>_normal.dds` — BC5 octahedral
 - `bark_<preset>_roughness.dds` — BC1 UNORM
 
+One set for every species and bark, present only when the tree has exposed wood:
+
+- `exposed_wood_albedo.dds` — 1024x1024, BC1 SRGB
+- `exposed_wood_normal.dds` — 1024x1024, BC5 octahedral
+- `exposed_wood_roughness.dds` — 1024x1024, BC1 UNORM
+
+## Exposed wood atlas
+
+`src/core/exposed-wood.js` defines the tiles in UVs with v up (image row 0 is v = 1). The atlas
+clamps. Tiles are inset by 6 texels, and the inset holds bleed of the tile's own content. Tile edges
+fall on multiples of 256 texels, so the box-filtered mips down to 4x4 never average across tiles.
+
+| Tile | u | v | Content | Linear luminance |
+|---|---|---|---|---|
+| `scar` | 0-0.5 | 0-1 | weathered sapwood, grain along v | 0.16-0.26 |
+| `deadwood` | 0.5-0.75 | 0-1 | silvered wood, grain along v, seamless in u | 0.14-0.22 |
+| `fracture` | 0.75-1 | 0.75-1 | broken end grain and splinters | 0.16-0.28 |
+| `rot` | 0.75-1 | 0.5-0.75 | cubical decay, darkest in the middle | 0.02-0.06 |
+| `tornBark` | 0.75-1 | 0-0.5 | outer bark (left) to cambium, seamless in v | 0.05-0.14 |
+
+The albedo is the look of exposed wood. It must read correctly without vertex colors, and the bark
+tint and bark preset never affect it.
+
 ## Albedo
 
 `<key>_Color.jpg` is linear-light albedo stored as sRGB, about 0.10-0.15 luminance for green leaves.
@@ -167,6 +196,6 @@ mask, so reflectance plus transmittance stays below 1.
 ## Normal encoding
 
 From an OpenGL tangent-space map (`*_NormalGL`): `n = rgb * 2 - 1`, flip to DirectX `n.y = -n.y`,
-(leaves only) apply the fold `n.x -= 0.22 * sign(u - 0.5) * smoothstep(0, 0.03, |u - 0.5|)` with
+(leaves only, not bark or exposed wood) apply the fold `n.x -= 0.22 * sign(u - 0.5) * smoothstep(0, 0.03, |u - 0.5|)` with
 tile-local u, normalize, then octahedral: `v = n / (|n.x| + |n.y| + |n.z|)`,
 `p = (v.x + v.y, v.x - v.y)`, store `p * 0.5 + 0.5` in R and G.

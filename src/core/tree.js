@@ -11,6 +11,7 @@ import {
   buildFoliageGeometry, innerLeafTier, isInnerVolumeSite, selectLeafSites, trisPerSite, hasMidrib, CANOPY_NORMAL_BLEND,
 } from './foliage.js';
 import { LeafShape } from './species.js';
+import { WOOD_GROUP } from './exposed-wood.js';
 
 /** How pale and matte the leaf underside is, per shape (0 = same as the top). */
 const UNDERSIDE_PALE = {
@@ -57,6 +58,18 @@ export class TreeSongTree extends THREE.Group {
     });
     this._patchWoodShader(this.woodMaterial);
 
+    // The bark tint and the bark choice never reach exposed wood.
+    this.exposedWoodMaterial = new THREE.MeshStandardMaterial({
+      name: 'ExposedWoodMaterial',
+      color: 0xffffff,
+      vertexColors: true,
+      roughness: 0.9,
+      metalness: 0.0,
+    });
+    this._patchWoodShader(this.exposedWoodMaterial);
+    /** Wood materials, indexed by WOOD_GROUP. */
+    this.woodMaterials = [this.woodMaterial, this.exposedWoodMaterial];
+
     this.foliageMaterial = new THREE.MeshStandardMaterial({
       name: 'FoliageMaterial',
       color: 0xffffff,
@@ -69,7 +82,7 @@ export class TreeSongTree extends THREE.Group {
     });
     this._patchFoliageShader(this.foliageMaterial);
 
-    this.woodMesh = new THREE.Mesh(new THREE.BufferGeometry(), this.woodMaterial);
+    this.woodMesh = new THREE.Mesh(new THREE.BufferGeometry(), this.woodMaterials);
     this.woodMesh.name = 'Wood';
     this.woodMesh.castShadow = true;
     this.woodMesh.receiveShadow = true;
@@ -408,6 +421,8 @@ export class TreeSongTree extends THREE.Group {
     const wood = cfg._woodGeom ?? buildWoodGeometry(this.skeleton, cfg);
     delete cfg._woodGeom;
     wood.name = 'Wood';
+    // A mesh with several materials draws only its groups, so wood without groups is all bark.
+    if (!wood.groups.length) wood.addGroup(0, wood.index.count, WOOD_GROUP.bark);
     const foliage = buildFoliageGeometry(this.skeleton, cfg);
     foliage.name = 'Foliage';
     const ms = performance.now() - t0;
@@ -437,7 +452,7 @@ export class TreeSongTree extends THREE.Group {
   rebuild(detail = LOD_PRESETS.lod0, regrow = false) {
     if (regrow || !this.skeleton) this.grow();
     this.woodMaterial.color.setHex(this.params.bark.tint ?? 0xffffff);
-    this.woodMaterial.userData.treeHeight = this.params.height ?? 14;
+    for (const material of this.woodMaterials) material.userData.treeHeight = this.params.height ?? 14;
     this.foliageMaterial.userData.treeHeight = this.params.height ?? 14;
     this.foliageMaterial.userData.sssColor.setHex(this.params.foliage.sssHex ?? 0x9bb54c);
     this._syncFoliageLook();
@@ -454,7 +469,7 @@ export class TreeSongTree extends THREE.Group {
   dispose() {
     this.woodMesh.geometry.dispose();
     this.foliageMesh.geometry.dispose();
-    this.woodMaterial.dispose();
+    for (const material of this.woodMaterials) material.dispose();
     this.foliageMaterial.dispose();
   }
 }

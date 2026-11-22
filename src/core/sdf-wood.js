@@ -1,18 +1,21 @@
 /**
  * TreeSong Implicit SDF + Dual Surface Nets Seamless Wood Mesher
  *
- * Generates a 100% watertight, single-manifold organic mesh for the trunk,
- * fluted root buttresses, and all major branch forks (zero intersecting-tube seams!):
+ * Generates the welded mesh of the trunk, fluted root buttresses and major branch forks:
  *  - Polynomial smooth-minimum (smin) blending at every fork & root buttress
- *  - Real 3D carved peeled-bark wounds & frost/lightning splits with raised healing callus lips
- *  - Real 3D hollow knotholes / decayed limb sockets with swollen collars
- *  - Real 3D multi-lobed sculpted burls & gnarls
- *  - Exact Newton projection onto the analytical SDF isosurface (zero voxel stair-stepping)
- *  - Mathematically guaranteed outward CCW triangle winding & analytic SDF gradient normals
- *  - Seam-unwrapped cylindrical bark UVs flowing continuously along trunk & welded limbs
+ *  - Newton projection onto the analytical SDF isosurface (no voxel stair-stepping)
+ *  - Scars, knotholes, burls and snags stitched in afterwards as patches on the undamaged surface
+ *  - Outward CCW triangle winding & smooth normals across bark UV seams
+ *  - Seam-unwrapped cylindrical bark UVs, always projected from the undamaged surface
  */
 import * as THREE from 'three';
-import { RNG, noise3D, fbm3D, ridged3D, worley3D } from './rng.js';
+import { noise3D, fbm3D, ridged3D, worley3D } from './rng.js';
+import { createBole, flareEnvelope, flareHeightOf, weldedEnd, woodResolution } from './bole.js';
+import { planTrunkFeatures } from './trunk-features.js';
+import { BarkSurface, FeatureSpace, SURFACE } from './bark-surface.js';
+import { featureDetail } from './feature-shapes.js';
+import { buildDamagePatch } from './trunk-damage.js';
+import { buildSnagPatch } from './dead-snag.js';
 
 const TURN = Math.PI * 2;
 const UP = new THREE.Vector3(0, 1, 0);
@@ -25,6 +28,15 @@ function smin(a, b, k) {
 
 function smax(a, b, k) {
   return -smin(-a, -b, k);
+}
+
+const NO_FEATURES = Object.freeze({ activeWounds: 0, activeChips: 0, activeHollows: 0, burlCount: 0, snagCount: 0 });
+
+function statKeyOf(feature) {
+  if (feature.type === 'snag') return 'snagCount';
+  if (feature.type === 'hole') return 'activeHollows';
+  if (feature.type === 'burl') return 'burlCount';
+  return feature.kind === 'chip' ? 'activeChips' : 'activeWounds';
 }
 
 /**
@@ -80,184 +92,6 @@ class CapsuleGrid {
 }
 
 /**
- * Build deterministic 3D structural damage features directly on the heavy skeleton:
- *  - Deep peeled-bark wounds / frost-split scars with raised callus lips
- *  - Hollow knotholes / decayed old limb sockets
- *  - Multi-lobed gnarled 3D burls
- */
-function buildOrganicFeatures(skeleton, heavyChains, seed, bark, voxelSize) {
-  const rng = new RNG(seed ^ 0x51a7b3d1);
-  const damage = THREE.MathUtils.clamp(bark.damage ?? 0.45, 0, 1);
-  const burlStrength = THREE.MathUtils.clamp(bark.burls ?? 0.60, 0, 1);
-  const trunk = heavyChains.find(c => c.isTrunk);
-  const wounds = [];
-  const hollows = [];
-  const burls = [];
-
-  if (!trunk) return { wounds, hollows, burls };
-
-  const sampleChainAt = (chain, tFrac) => {
-    const targetD = tFrac * chain.length;
-    const secs = chain.sections;
-    for (let i = 0; i < secs.length - 1; i++) {
-      if (secs[i + 1].distance >= targetD || i === secs.length - 2) {
-        const span = Math.max(1e-5, secs[i + 1].distance - secs[i].distance);
-        const f = THREE.MathUtils.clamp((targetD - secs[i].distance) / span, 0, 1);
-        const pos = secs[i].pos.clone().lerp(secs[i + 1].pos, f);
-        const tan = secs[i].tangent.clone().lerp(secs[i + 1].tangent, f).normalize();
-        const rad = THREE.MathUtils.lerp(secs[i].radius, secs[i + 1].radius, f);
-        const ref = Math.abs(tan.y) < 0.9 ? UP : new THREE.Vector3(1, 0, 0);
-        const u = new THREE.Vector3().crossVectors(ref, tan).normalize();
-        const v = new THREE.Vector3().crossVectors(tan, u).normalize();
-        return { pos, tan, rad, u, v };
-      }
-    }
-    return null;
-  };
-
-  // Lower bole region (where trunk is thick and clearly visible to the viewer)
-  const crownBaseY = skeleton.params.height * (skeleton.params.trunkRatio ?? 0.30);
-  const boleMaxT = Math.min(0.68, (crownBaseY * 1.18) / Math.max(1, trunk.length));
-
-  // 1. Deep 3D Peeled-Bark Wounds / Frost & Lightning Scars (always present when damage > 0.05)
-  if (damage > 0.04) {
-    const woundCount = damage >= 0.55 ? 3 : damage >= 0.22 ? 2 : 1;
-    const baseAz = rng.range(0.2, 1.3); // Bias first wound toward front/three-quarter view so it's naturally visible
-    for (let i = 0; i < woundCount; i++) {
-      const tFrac = i === 0
-        ? rng.range(0.10, Math.max(0.18, boleMaxT * 0.45))
-        : rng.range(Math.max(0.14, boleMaxT * 0.25), Math.max(0.28, boleMaxT * 0.92));
-      const st = sampleChainAt(trunk, tFrac);
-      if (!st || st.rad < 0.065) continue;
-      const az = baseAz + i * 2.15 + rng.signed() * 0.35;
-      const outDir = st.u.clone().multiplyScalar(Math.cos(az)).addScaledVector(st.v, Math.sin(az)).normalize();
-      const halfLen = st.rad * rng.range(1.15, 2.15) * (0.75 + 0.55 * damage);
-      const cavRadius = st.rad * rng.range(0.42, 0.64) * (0.72 + 0.45 * damage);
-      const depth = st.rad * rng.range(0.24, 0.38) * (0.70 + 0.50 * damage);
-      // Place carving capsule just outside the bark surface so it gouges a crisp concave trough!
-      const center = st.pos.clone().addScaledVector(outDir, st.rad + cavRadius - depth);
-      const leanDir = st.tan.clone().addScaledVector(
-        new THREE.Vector3().crossVectors(st.tan, outDir),
-        rng.signed() * 0.22,
-      ).normalize();
-      const a = center.clone().addScaledVector(leanDir, -halfLen);
-      const b = center.clone().addScaledVector(leanDir, halfLen);
-      const ab = b.clone().sub(a);
-      wounds.push({
-        a, b,
-        ax: a.x, ay: a.y, az: a.z,
-        abx: ab.x, aby: ab.y, abz: ab.z,
-        invLenSq: 1 / Math.max(1e-6, ab.lengthSq()),
-        center,
-        outDir,
-        cavRadius,
-        rimWidth: cavRadius * 0.44,
-        rimHeight: Math.min(0.055, st.rad * 0.14 * (0.65 + 0.55 * damage)),
-        age: rng.range(0.15, 0.85),
-        kind: i === 0 ? 'peel' : rng.pick(['peel', 'frost_split']),
-      });
-    }
-
-    // Also add 1-2 lower-scaffold bark scrapes ONLY on very thick primary limbs
-    // (radius >= 2.0 * voxelSize so a wound can never pinch a limb!)
-    const minLimbWoundR = Math.max(0.14, voxelSize * 2.0);
-    const thickLimbs = heavyChains.filter(c => !c.isTrunk && !c.isRoot && !c.isSnag && c.baseRadius >= minLimbWoundR && c.length > 1.5);
-    for (let i = 0; i < Math.min(2, thickLimbs.length); i++) {
-      if (rng.next() > 0.35 + 0.55 * damage) continue;
-      const limb = thickLimbs[i];
-      const st = sampleChainAt(limb, rng.range(0.14, 0.36));
-      if (!st || st.rad < minLimbWoundR) continue;
-      const az = rng.range(0, TURN);
-      const outDir = st.u.clone().multiplyScalar(Math.cos(az)).addScaledVector(st.v, Math.sin(az)).normalize();
-      const halfLen = st.rad * rng.range(0.85, 1.45);
-      const cavRadius = st.rad * rng.range(0.38, 0.52);
-      const depth = st.rad * rng.range(0.16, 0.24);
-      const center = st.pos.clone().addScaledVector(outDir, st.rad + cavRadius - depth);
-      const a = center.clone().addScaledVector(st.tan, -halfLen);
-      const b = center.clone().addScaledVector(st.tan, halfLen);
-      const ab = b.clone().sub(a);
-      wounds.push({
-        a, b,
-        ax: a.x, ay: a.y, az: a.z,
-        abx: ab.x, aby: ab.y, abz: ab.z,
-        invLenSq: 1 / Math.max(1e-6, ab.lengthSq()),
-        center,
-        outDir,
-        cavRadius,
-        rimWidth: cavRadius * 0.42,
-        rimHeight: Math.min(0.032, st.rad * 0.11),
-        age: rng.range(0.25, 0.9),
-        kind: 'peel',
-      });
-    }
-
-    // 2. Real 3D Hollow Knotholes / Decayed Branch Sockets (1-2 on trunk)
-    const hollowCount = damage >= 0.40 ? 2 : 1;
-    for (let i = 0; i < hollowCount; i++) {
-      const tFrac = rng.range(Math.max(0.16, boleMaxT * 0.30), Math.max(0.32, boleMaxT * 0.88));
-      const st = sampleChainAt(trunk, tFrac);
-      if (!st || st.rad < 0.065) continue;
-      const az = baseAz + 1.05 + i * 2.8 + rng.signed() * 0.45;
-      const outDir = st.u.clone().multiplyScalar(Math.cos(az)).addScaledVector(st.v, Math.sin(az)).normalize();
-      const holeR = Math.max(voxelSize * 1.35, st.rad * rng.range(0.28, 0.40) * (0.75 + 0.40 * damage));
-      const depth = Math.min(st.rad * 0.36, holeR * 1.15);
-      const mouthPos = st.pos.clone().addScaledVector(outDir, st.rad * 0.92);
-      const innerPos = mouthPos.clone().addScaledVector(outDir, -depth).add(new THREE.Vector3(0, -holeR * 0.25, 0));
-      const ab = innerPos.clone().sub(mouthPos);
-      hollows.push({
-        mouthPos,
-        innerPos,
-        ax: mouthPos.x, ay: mouthPos.y, az: mouthPos.z,
-        abx: ab.x, aby: ab.y, abz: ab.z,
-        invLenSq: 1 / Math.max(1e-6, ab.lengthSq()),
-        outDir,
-        holeR,
-        collarR: holeR * 1.58,
-        collarBulge: Math.min(0.065, st.rad * 0.22),
-      });
-    }
-  }
-
-  // 3. Sculpted 3D Multi-Lobed Burls & Gnarls (bold protruding tumors on trunk & major limbs)
-  if (burlStrength > 0.04) {
-    const trunkBurls = Math.max(2, Math.round(2 + 4 * burlStrength));
-    for (let i = 0; i < trunkBurls; i++) {
-      const tFrac = rng.range(0.08, Math.max(0.26, boleMaxT * 0.96));
-      const st = sampleChainAt(trunk, tFrac);
-      if (!st || st.rad < 0.09) continue;
-      const az = rng.range(0, TURN);
-      const outDir = st.u.clone().multiplyScalar(Math.cos(az)).addScaledVector(st.v, Math.sin(az)).normalize();
-      const burlR = st.rad * rng.range(0.32, 0.56) * (0.65 + 0.55 * burlStrength);
-      const center = st.pos.clone().addScaledVector(outDir, st.rad * 0.86);
-      burls.push({
-        cx: center.x, cy: center.y, cz: center.z,
-        r: burlR,
-        blendK: burlR * 0.65,
-        seed: seed ^ (i * 0x27d4eb2d + 911),
-      });
-    }
-    const thickLimbs = heavyChains.filter(c => !c.isTrunk && !c.isRoot && !c.isSnag && c.baseRadius >= 0.09);
-    for (let i = 0; i < Math.min(4, thickLimbs.length); i++) {
-      if (rng.next() > 0.4 + 0.5 * burlStrength) continue;
-      const st = sampleChainAt(thickLimbs[i], rng.range(0.14, 0.55));
-      if (!st || st.rad < 0.07) continue;
-      const az = rng.range(0, TURN);
-      const outDir = st.u.clone().multiplyScalar(Math.cos(az)).addScaledVector(st.v, Math.sin(az)).normalize();
-      const burlR = st.rad * rng.range(0.34, 0.54) * (0.65 + 0.50 * burlStrength);
-      const center = st.pos.clone().addScaledVector(outDir, st.rad * 0.84);
-      burls.push({
-        cx: center.x, cy: center.y, cz: center.z,
-        r: burlR,
-        blendK: burlR * 0.60,
-        seed: seed ^ (i * 0x165667b1 + 31337),
-      });
-    }
-  }
-
-  return { wounds, hollows, burls };
-}
-
-/**
  * Compute per-chain Bishop frames so cylindrical UV projection along every SDF segment
  * is smooth and twist-free.
  */
@@ -303,29 +137,18 @@ export function buildSeamlessSdfWood(skeleton, detail = {}) {
   // (diameter >= 3.1 voxels) so limbs NEVER alias into pinched hourglasses or sawtooth beads!
   // Thinner outer branches seamlessly continue as smooth analytical Bishop-frame tubes.
   const segScale = detail.segmentScale ?? 1.0;
-  const baseVoxelSize = THREE.MathUtils.clamp(
-    trunkBaseRadius * (segScale >= 0.9 ? 0.155 : segScale >= 0.65 ? 0.22 : 0.30),
-    0.048,
-    0.150,
-  );
-  // `sdfVoxelScale` refines only the extraction. Coverage, features and the handover to tubes follow
-  // the base voxel, so a finer surface meets the tubes at the same rings.
+  const { voxel: baseVoxelSize, minRadius: minSdfRadius } = woodResolution(trunkBaseRadius, segScale);
+  // `sdfVoxelScale` refines only the extraction. Coverage and the handover to tubes follow the base
+  // voxel, so a finer surface meets the tubes at the same rings.
   const voxelScale = THREE.MathUtils.clamp(detail.sdfVoxelScale ?? 1, 0.25, 1);
   const voxelSize = baseVoxelSize * voxelScale;
-  // A fine grid resolves steps and beads in the field, so a refined surface uses continuous terms:
-  // faded flare and relief limits, and a plain union of the capsules within each chain.
-  const refined = voxelScale < 1;
-  const minSdfRadius = Math.max(
-    baseVoxelSize * 1.55,
-    trunkBaseRadius * (segScale >= 0.9 ? 0.28 : segScale >= 0.65 ? 0.34 : 0.42),
-  );
 
   // Extract all heavy capsule segments belonging to the welded SDF domain.
   const segments = [];
   const heavyChains = [];
   const sdfCoverage = new Map(); // chainId -> last section index covered by SDF
 
-  const flareHeight = Math.max(0.75, trunkBaseRadius * 3.8);
+  const flareHeight = flareHeightOf(trunkBaseRadius);
   const flareAmp = params.buttressStrength ?? 0.52;
   const fluteCount = params.buttressFlutes ?? 5;
   const flutePhase = (seed % 571) * 0.11;
@@ -353,18 +176,11 @@ export function buildSeamlessSdfWood(skeleton, detail = {}) {
       if (endIdx < 1) continue;
     } else if (!chain.isTrunk) {
       // Strictly enforce Nyquist radius >= minSdfRadius on BOTH endpoints of every SDF branch segment!
-      for (let i = 1; i < secs.length; i++) {
-        if (secs[i - 1].radius >= minSdfRadius && secs[i].radius >= minSdfRadius * 0.88) endIdx = i;
-        else break;
-      }
+      endIdx = weldedEnd(secs, minSdfRadius, 0.88);
       if (endIdx < 1) continue;
     } else {
       // Trunk + welded central leader down to Nyquist-safe minSdfRadius (never pinch thin upper leader!).
-      for (let i = 1; i < secs.length; i++) {
-        if (secs[i - 1].radius >= minSdfRadius && secs[i].radius >= minSdfRadius * 0.85) endIdx = i;
-        else break;
-      }
-      if (endIdx < 1) endIdx = 1;
+      endIdx = Math.max(1, weldedEnd(secs, minSdfRadius, 0.85));
     }
 
     const frames = buildChainFrames(chain);
@@ -412,13 +228,11 @@ export function buildSeamlessSdfWood(skeleton, detail = {}) {
 
   if (segments.length === 0) {
     return {
-      buffers: { verts: [], normals: [], uvs: [], colors: [], indices: [] },
+      buffers: { verts: [], normals: [], uvs: [], colors: [], indices: [], exposed: [] },
       sdfCoverage,
-      stats: { activeWounds: 0, activeHollows: 0, burlCount: 0, weldedForks: 0 },
+      stats: { ...NO_FEATURES, weldedForks: 0 },
     };
   }
-
-  const features = buildOrganicFeatures(skeleton, heavyChains, seed, bark, baseVoxelSize);
 
   // Build coarse spatial hash for O(1) per-voxel capsule lookup.
   const maxBlendPad = Math.max(0.32, trunkBaseRadius * 0.95);
@@ -429,7 +243,7 @@ export function buildSeamlessSdfWood(skeleton, detail = {}) {
 
   /**
    * Evaluate the complete organic wood SDF at world point (x, y, z).
-   * When withMeta = true, also returns closest segment, crotch-blend strength, wound/hollow/burl masks.
+   * When withMeta = true, also returns the closest segment and the crotch-blend strength.
    */
   function evalSDF(x, y, z, withMeta = false) {
     const nearby = grid.getAt(x, y, z);
@@ -443,7 +257,8 @@ export function buildSeamlessSdfWood(skeleton, detail = {}) {
     let bestChainId = -1;
     let bestIsTrunk = false;
     let bestIsRoot = false;
-    // The grid lists the capsules of each chain next to each other.
+    // The grid lists the capsules of each chain next to each other. Within a chain they join as a
+    // plain union, so no bead forms at a section joint.
     let runChain = -1;
     let runD = 1e9;
     let runK = 0;
@@ -459,9 +274,7 @@ export function buildSeamlessSdfWood(skeleton, detail = {}) {
 
       // Sculpted fluted buttress flare on lower trunk bole.
       if (seg.isTrunk && y < flareHeight * 1.45) {
-        const yClamped = Math.max(0, y);
-        let flareEnv = flareAmp * Math.exp(-yClamped / flareHeight);
-        if (refined) flareEnv *= 1 - THREE.MathUtils.smoothstep(y, flareHeight * 0.7, flareHeight * 1.45);
+        const flareEnv = flareEnvelope(y, flareAmp, flareHeight);
         if (flareEnv > 0.005) {
           const ang = Math.atan2(res.dz, res.dx);
           const flute = 0.72 + 0.34 * Math.cos(fluteCount * ang + flutePhase) + 0.14 * Math.cos(Math.max(2, fluteCount - 2) * ang - flutePhase);
@@ -470,9 +283,9 @@ export function buildSeamlessSdfWood(skeleton, detail = {}) {
       }
       // HPG 2025 Fig. 3 + Chalmers Sec. 2.2.2: Procedural Worley bark plates + ridged
       // turbulent bark furrows stretched vertically along the bole for authentic 3D relief!
-      if (res.rad > (refined ? 0.06 : 0.08) && Math.abs(ds) < 0.22) {
-        let barkRelief = Math.min(0.028, res.rad * 0.072);
-        if (refined) barkRelief *= THREE.MathUtils.smoothstep(res.rad, 0.06, 0.1);
+      if (res.rad > 0.06 && Math.abs(ds) < 0.22) {
+        // Relief fades in with the radius, so no step rings a tapering limb.
+        const barkRelief = Math.min(0.028, res.rad * 0.072) * THREE.MathUtils.smoothstep(res.rad, 0.06, 0.1);
         const ridge = ridged3D(x * 3.4, y * 1.05, z * 3.4, seed ^ 0x41c64e6d, 2);
         const plate = Math.min(0.85, worley3D(x * 4.2, y * 1.15, z * 4.2, seed ^ 0x6c8e9cf5));
         // Raised plates (low Worley F1) + deep vertical fissures (low ridge)
@@ -483,16 +296,14 @@ export function buildSeamlessSdfWood(skeleton, detail = {}) {
         ds += res.dy * 0.14;
       }
 
-      if (refined) {
-        if (seg.chainId !== runChain) {
-          if (runChain >= 0) blendRun();
-          runChain = seg.chainId;
-          runD = 1e9;
-        }
-        if (ds < runD) {
-          runD = ds;
-          runK = seg.blendK;
-        }
+      if (seg.chainId !== runChain) {
+        if (runChain >= 0) blendRun();
+        runChain = seg.chainId;
+        runD = 1e9;
+      }
+      if (ds < runD) {
+        runD = ds;
+        runK = seg.blendK;
       }
 
       if (ds < bestRawD) {
@@ -506,95 +317,8 @@ export function buildSeamlessSdfWood(skeleton, detail = {}) {
       } else if (seg.chainId !== bestChainId && ds < secondRawD) {
         secondRawD = ds;
       }
-
-      if (refined) continue;
-      if (dWood > 1e8) {
-        dWood = ds;
-      } else {
-        // Use sharper smooth-min within the same chain, richer saddle smooth-min across forks & roots!
-        const k = (seg.chainId === bestChainId) ? seg.blendK * 0.32 : seg.blendK;
-        dWood = smin(dWood, ds, k);
-      }
     }
-    if (refined) blendRun();
-
-    // 1. Add sculpted 3D multi-lobed burls (smooth union)
-    let burlMask = 0;
-    for (let i = 0; i < features.burls.length; i++) {
-      const b = features.burls[i];
-      const dx = x - b.cx, dy = y - b.cy, dz = z - b.cz;
-      const d2 = dx * dx + dy * dy + dz * dz;
-      const bound = b.r * 2.2;
-      if (d2 > bound * bound) continue;
-      const dist = Math.sqrt(d2);
-      // Multi-lobed gnarled contour via 3D noise
-      const gnarl = 1.0 + 0.22 * noise3D(x * 6.5, y * 6.5, z * 6.5, b.seed);
-      const db = dist - b.r * gnarl;
-      if (withMeta && db < b.r * 0.45) {
-        burlMask = Math.max(burlMask, THREE.MathUtils.clamp(1 - (db + b.r * 0.1) / (b.r * 0.55), 0, 1));
-      }
-      dWood = smin(dWood, db, b.blendK);
-    }
-
-    // 2. Carve deep 3D peeled-bark wounds & frost splits + raised healing callus lip
-    let woundMask = 0;
-    let callusMask = 0;
-    let woundAge = 0.5;
-    for (let i = 0; i < features.wounds.length; i++) {
-      const w = features.wounds[i];
-      const pax = x - w.ax, pay = y - w.ay, paz = z - w.az;
-      const t = Math.max(0, Math.min(1, (pax * w.abx + pay * w.aby + paz * w.abz) * w.invLenSq));
-      const dx = pax - w.abx * t, dy = pay - w.aby * t, dz = paz - w.abz * t;
-      const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
-      // Slight organic waviness on the wound border so edges look torn, never geometric!
-      const wobble = 0.14 * w.cavRadius * noise3D(x * 5.2, y * 3.1, z * 5.2, seed ^ (i * 9973));
-      const dCav = dist - (w.cavRadius + wobble);
-
-      // Raised rolled healing callus rim hugging the wound perimeter
-      const rimDist = Math.abs(dCav - w.rimWidth * 0.28);
-      if (rimDist < w.rimWidth * 1.4) {
-        const rimProfile = Math.exp(-Math.pow(rimDist / (w.rimWidth * 0.52), 2));
-        dWood -= w.rimHeight * rimProfile;
-        if (withMeta) callusMask = Math.max(callusMask, rimProfile);
-      }
-
-      // Smooth boolean subtraction carves the recessed exposed-wood trough
-      const dCarved = smax(dWood, -dCav, 0.022);
-      if (withMeta && -dCav > dWood - 0.032) {
-        const m = THREE.MathUtils.smoothstep(-dCav - dWood, -0.032, 0.014);
-        if (m > woundMask) {
-          woundMask = m;
-          woundAge = w.age;
-        }
-      }
-      dWood = dCarved;
-    }
-
-    // 3. Carve real 3D hollow knotholes / decayed limb sockets + swollen healing collars
-    let hollowMask = 0;
-    for (let i = 0; i < features.hollows.length; i++) {
-      const h = features.hollows[i];
-      // Swollen ring collar around mouth
-      const mdx = x - h.mouthPos.x, mdy = y - h.mouthPos.y, mdz = z - h.mouthPos.z;
-      const mDist = Math.sqrt(mdx * mdx + mdy * mdy + mdz * mdz);
-      if (mDist < h.collarR * 1.8) {
-        const ring = Math.exp(-Math.pow((mDist - h.holeR * 1.18) / (h.holeR * 0.55), 2));
-        dWood -= h.collarBulge * ring;
-        if (withMeta) callusMask = Math.max(callusMask, ring * 0.9);
-      }
-      // Carve deep dark socket cylinder/capsule inward into the bole
-      const pax = x - h.ax, pay = y - h.ay, paz = z - h.az;
-      const t = Math.max(0, Math.min(1, (pax * h.abx + pay * h.aby + paz * h.abz) * h.invLenSq));
-      const dx = pax - h.abx * t, dy = pay - h.aby * t, dz = paz - h.abz * t;
-      const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
-      const rTaper = h.holeR * (1.0 - 0.25 * t);
-      const dHole = dist - rTaper;
-      const dCarved = smax(dWood, -dHole, 0.032);
-      if (withMeta && -dHole > dWood - 0.035) {
-        hollowMask = Math.max(hollowMask, THREE.MathUtils.smoothstep(-dHole - dWood, -0.035, 0.015));
-      }
-      dWood = dCarved;
-    }
+    blendRun();
 
     // Clip cleanly below ground plane so bottom caps close cleanly underground (y = -0.14).
     const dGround = -0.14 - y;
@@ -614,11 +338,6 @@ export function buildSeamlessSdfWood(skeleton, detail = {}) {
       isTrunk: bestIsTrunk,
       isRoot: bestIsRoot,
       crotchProximity,
-      burlMask,
-      woundMask,
-      callusMask,
-      woundAge,
-      hollowMask,
     };
   }
 
@@ -648,27 +367,8 @@ export function buildSeamlessSdfWood(skeleton, detail = {}) {
     return val;
   };
 
-  // Mark only voxels inside each heavy segment's tight bounding box (plus features!).
-  const markBox = (minX, minY, minZ, maxX, maxY, maxZ) => {
-    const x0 = Math.floor(minX * invV) - 1;
-    const x1 = Math.ceil(maxX * invV) + 1;
-    const y0 = Math.max(Math.floor(-0.22 * invV), Math.floor(minY * invV) - 1);
-    const y1 = Math.ceil(maxY * invV) + 1;
-    const z0 = Math.floor(minZ * invV) - 1;
-    const z1 = Math.ceil(maxZ * invV) + 1;
-    for (let ix = x0; ix <= x1; ix++) {
-      const kx = (ix + 4096) * 67108864;
-      for (let iy = y0; iy <= y1; iy++) {
-        const kxy = kx + (iy + 4096) * 8192;
-        for (let iz = z0; iz <= z1; iz++) {
-          activeVoxels.add(kxy + (iz + 4096));
-        }
-      }
-    }
-  };
-
-  // A refined grid follows the surface from cell to cell. That costs the surface area rather than
-  // the boxed volume, and the surface stays closed wherever it bulges past a segment's box.
+  // The extraction follows the surface from cell to cell. That costs the surface area rather than
+  // the boxed volume, and the surface stays closed wherever it bulges past a segment.
   function traceSurface() {
     const open = [];
     const visit = (ix, iy, iz) => {
@@ -715,45 +415,7 @@ export function buildSeamlessSdfWood(skeleton, detail = {}) {
     }
   }
 
-  if (refined) traceSurface();
-
-  for (const seg of refined ? [] : segments) {
-    const rPad = Math.max(seg.ra, seg.rb) + (seg.isTrunk && Math.min(seg.ay, seg.by) < flareHeight ? seg.ra * flareAmp * 1.15 : 0) + seg.blendK * 0.7 + voxelSize * 1.2;
-    markBox(
-      Math.min(seg.ax, seg.bx) - rPad,
-      Math.min(seg.ay, seg.by) - rPad,
-      Math.min(seg.az, seg.bz) - rPad,
-      Math.max(seg.ax, seg.bx) + rPad,
-      Math.max(seg.ay, seg.by) + rPad,
-      Math.max(seg.az, seg.bz) + rPad,
-    );
-  }
-  for (const b of refined ? [] : features.burls) {
-    const r = b.r * 1.6 + voxelSize * 2;
-    markBox(b.cx - r, b.cy - r, b.cz - r, b.cx + r, b.cy + r, b.cz + r);
-  }
-  for (const h of refined ? [] : features.hollows) {
-    const r = h.collarR * 1.8 + voxelSize * 2;
-    markBox(
-      Math.min(h.mouthPos.x, h.innerPos.x) - r,
-      Math.min(h.mouthPos.y, h.innerPos.y) - r,
-      Math.min(h.mouthPos.z, h.innerPos.z) - r,
-      Math.max(h.mouthPos.x, h.innerPos.x) + r,
-      Math.max(h.mouthPos.y, h.innerPos.y) + r,
-      Math.max(h.mouthPos.z, h.innerPos.z) + r,
-    );
-  }
-  for (const w of refined ? [] : features.wounds) {
-    const r = w.cavRadius * 1.6 + voxelSize * 2;
-    markBox(
-      Math.min(w.a.x, w.b.x) - r,
-      Math.min(w.a.y, w.b.y) - r,
-      Math.min(w.a.z, w.b.z) - r,
-      Math.max(w.a.x, w.b.x) + r,
-      Math.max(w.a.y, w.b.y) + r,
-      Math.max(w.a.z, w.b.z) + r,
-    );
-  }
+  traceSurface();
 
   // Edge table for 8 voxel corners (bit 0=x, bit 1=y, bit 2=z)
   const CUBE_EDGES = [
@@ -859,7 +521,7 @@ export function buildSeamlessSdfWood(skeleton, detail = {}) {
 
   // =========================================================================
   // TANGENTIAL SMOOTHING + EXACT NEWTON PROJECTION ONTO SDF ISOSURFACE
-  // Eliminates voxel stair-stepping completely while locking sharp wounds/burls!
+  // This removes voxel stair-stepping.
   // =========================================================================
   const vertCount = rawPositions.length / 3;
   const neighbors = Array.from({ length: vertCount }, () => []);
@@ -895,7 +557,7 @@ export function buildSeamlessSdfWood(skeleton, detail = {}) {
       const py = curPos[3 * i + 1] * 0.62 + ay * inv * 0.38;
       const pz = curPos[3 * i + 2] * 0.62 + az * inv * 0.38;
       // Snap back smoothly onto SDF = 0 while clamping inside the dual voxel cell
-      // so thin branches and sharp hollow rims NEVER fold or self-intersect!
+      // so thin branches never fold or self-intersect.
       const d = evalSDF(px, py, pz, false);
       const g = evalGrad(px, py, pz, voxelSize * 0.25);
       const step = THREE.MathUtils.clamp(d, -voxelSize * 0.35, voxelSize * 0.35);
@@ -907,46 +569,98 @@ export function buildSeamlessSdfWood(skeleton, detail = {}) {
     curPos.set(nextPos);
   }
 
-  // Accumulate exact area-weighted manifold surface normals from the outward-wound Surface Nets quads,
-  // then blend with analytic SDF gradients so concave hollow lips stay 100% smooth and gap-free!
-  const meshNormals = new Float32Array(vertCount * 3);
-  const addTriNormal = (a, b, c) => {
-    const e1x = curPos[3 * b] - curPos[3 * a], e1y = curPos[3 * b + 1] - curPos[3 * a + 1], e1z = curPos[3 * b + 2] - curPos[3 * a + 2];
-    const e2x = curPos[3 * c] - curPos[3 * a], e2y = curPos[3 * c + 1] - curPos[3 * a + 1], e2z = curPos[3 * c + 2] - curPos[3 * a + 2];
-    const nx = e1y * e2z - e1z * e2y;
-    const ny = e1z * e2x - e1x * e2z;
-    const nz = e1x * e2y - e1y * e2x;
-    meshNormals[3 * a] += nx; meshNormals[3 * a + 1] += ny; meshNormals[3 * a + 2] += nz;
-    meshNormals[3 * b] += nx; meshNormals[3 * b + 1] += ny; meshNormals[3 * b + 2] += nz;
-    meshNormals[3 * c] += nx; meshNormals[3 * c + 1] += ny; meshNormals[3 * c + 2] += nz;
-  };
-  for (let q = 0; q < quads.length; q++) {
-    const [a, b, c, d] = quads[q];
-    const dAC = Math.hypot(curPos[3 * a] - curPos[3 * c], curPos[3 * a + 1] - curPos[3 * c + 1], curPos[3 * a + 2] - curPos[3 * c + 2]);
-    const dBD = Math.hypot(curPos[3 * b] - curPos[3 * d], curPos[3 * b + 1] - curPos[3 * d + 1], curPos[3 * b + 2] - curPos[3 * d + 2]);
-    if (dAC <= dBD) {
-      addTriNormal(a, b, c);
-      addTriNormal(a, c, d);
-    } else {
-      addTriNormal(a, b, d);
-      addTriNormal(b, c, d);
+  const trunkTris = [];
+  const distSq = (i, j) => (curPos[3 * i] - curPos[3 * j]) ** 2 + (curPos[3 * i + 1] - curPos[3 * j + 1]) ** 2
+    + (curPos[3 * i + 2] - curPos[3 * j + 2]) ** 2;
+  for (const [a, b, c, d] of quads) {
+    // Split each quad along its shorter diagonal for cleaner curvature flow.
+    if (distSq(a, c) <= distSq(b, d)) trunkTris.push(a, b, c, a, c, d);
+    else trunkTris.push(a, b, d, b, c, d);
+  }
+
+  // =========================================================================
+  // TRUNK FEATURES: PATCHES STITCHED INTO THE UNDAMAGED SURFACE
+  // =========================================================================
+  const surface = new BarkSurface(curPos, trunkTris);
+  const featureStats = { ...NO_FEATURES };
+  const trunkEnd = sdfCoverage.has(0) ? chains[0].sections[sdfCoverage.get(0)].distance : 0;
+  const features = planTrunkFeatures(skeleton).filter(f => f.distance + f.halfLength < trunkEnd - 0.04);
+  if (features.length) {
+    const bole = createBole(chains, trunkBaseRadius, params);
+    const steps = featureDetail(detail);
+    for (const feature of features) {
+      const frame = bole.frameAt(feature.distance);
+      const space = new FeatureSpace({ site: feature, frame, field: evalSDF, spacing: Math.max(voxelSize, 0.04) });
+      let patch;
+      if (feature.type === 'snag') {
+        const base = space.point(0, 0);
+        const host = evalSDF(base.x, base.y, base.z, true).seg;
+        if (!host) continue;
+        patch = buildSnagPatch(space, feature, steps, {
+          u: host.wrapsX / (TURN * Math.max(0.03, space.surfaceRadius(0, 0))),
+          v: 1 / host.tileH,
+        });
+      } else {
+        patch = buildDamagePatch(space, feature, steps);
+      }
+      if (patch && surface.insert(patch, voxelSize)) featureStats[statKeyOf(feature)]++;
     }
   }
 
-  // Evaluate exact smooth manifold normals, metadata & vertex weathering colors per shared vertex.
-  const vertNormals = new Float32Array(vertCount * 3);
-  const vertColors = new Uint8Array(vertCount * 3);
-  const vertSegs = new Array(vertCount);
+  const positions = Float32Array.from(surface.positions);
+  const { clean, shades, tris, kinds, removed } = surface;
+  const totalVerts = positions.length / 3;
+  const ON_BARK = 1;
+  const PROJECTED = 2;
+  const ON_WOOD = 4;
+  const vertUse = new Uint8Array(totalVerts);
+  const meshNormals = new Float32Array(totalVerts * 3);
+  for (let t = 0; t < kinds.length; t++) {
+    if (removed[t]) continue;
+    const a = tris[3 * t], b = tris[3 * t + 1], c = tris[3 * t + 2];
+    const use = kinds[t] === SURFACE.exposed ? ON_WOOD : kinds[t] === SURFACE.bark ? ON_BARK | PROJECTED : ON_BARK;
+    vertUse[a] |= use; vertUse[b] |= use; vertUse[c] |= use;
+    const abx = positions[3 * b] - positions[3 * a], aby = positions[3 * b + 1] - positions[3 * a + 1], abz = positions[3 * b + 2] - positions[3 * a + 2];
+    const acx = positions[3 * c] - positions[3 * a], acy = positions[3 * c + 1] - positions[3 * a + 1], acz = positions[3 * c + 2] - positions[3 * a + 2];
+    const bcx = acx - abx, bcy = acy - aby, bcz = acz - abz;
+    const nx = aby * acz - abz * acy;
+    const ny = abz * acx - abx * acz;
+    const nz = abx * acy - aby * acx;
+    const twice = Math.sqrt(nx * nx + ny * ny + nz * nz);
+    if (twice === 0) continue;
+    for (let k = 0; k < 3; k++) {
+      const v = k === 0 ? a : k === 1 ? b : c;
+      let weight = 1;
+      if (v >= vertCount) {
+        // Patch grids mix long and short edges, so their vertices weigh faces by corner angle.
+        const along = k === 0 ? abx * acx + aby * acy + abz * acz
+          : k === 1 ? -(abx * bcx + aby * bcy + abz * bcz) : acx * bcx + acy * bcy + acz * bcz;
+        weight = Math.atan2(twice, along) / twice;
+      }
+      meshNormals[3 * v] += nx * weight; meshNormals[3 * v + 1] += ny * weight; meshNormals[3 * v + 2] += nz * weight;
+    }
+  }
 
-  for (let i = 0; i < vertCount; i++) {
-    const px = curPos[3 * i], py = curPos[3 * i + 1], pz = curPos[3 * i + 2];
-    const g = evalGrad(px, py, pz, voxelSize * 0.28);
+  // Evaluate smooth manifold normals, metadata & vertex weathering colors per shared vertex.
+  const vertNormals = new Float32Array(totalVerts * 3);
+  const vertColors = new Uint8Array(totalVerts * 3);
+  const vertSegs = new Array(totalVerts);
+
+  for (let i = 0; i < totalVerts; i++) {
+    const use = vertUse[i];
+    if (!use) continue;
+    const onTrunk = i < vertCount;
+    const px = clean[3 * i], py = clean[3 * i + 1], pz = clean[3 * i + 2];
     const mLen = Math.hypot(meshNormals[3 * i], meshNormals[3 * i + 1], meshNormals[3 * i + 2]);
-    let nx = g[0], ny = g[1], nz = g[2];
-    if (mLen > 1e-6) {
-      nx = (meshNormals[3 * i] / mLen) * 0.80 + g[0] * 0.20;
-      ny = (meshNormals[3 * i + 1] / mLen) * 0.80 + g[1] * 0.20;
-      nz = (meshNormals[3 * i + 2] / mLen) * 0.80 + g[2] * 0.20;
+    let nx = meshNormals[3 * i] / (mLen || 1);
+    let ny = mLen ? meshNormals[3 * i + 1] / mLen : 1;
+    let nz = meshNormals[3 * i + 2] / (mLen || 1);
+    let g = [nx, ny, nz];
+    if (onTrunk) {
+      g = evalGrad(px, py, pz, voxelSize * 0.28);
+      nx = nx * 0.80 + g[0] * 0.20;
+      ny = ny * 0.80 + g[1] * 0.20;
+      nz = nz * 0.80 + g[2] * 0.20;
       const nLen = Math.hypot(nx, ny, nz) || 1;
       nx /= nLen; ny /= nLen; nz /= nLen;
     }
@@ -954,10 +668,17 @@ export function buildSeamlessSdfWood(skeleton, detail = {}) {
     vertNormals[3 * i + 1] = ny;
     vertNormals[3 * i + 2] = nz;
 
-    const m = evalSDF(px, py, pz, true);
-    vertSegs[i] = m.seg;
+    const shade = shades[i];
+    if (use & ON_WOOD) {
+      // Exposed wood gets its colors from the atlas and only shading from the vertices.
+      vertColors.fill(Math.round(255 * THREE.MathUtils.clamp(shade, 0, 1)), 3 * i, 3 * i + 3);
+      continue;
+    }
+    const m = use & PROJECTED ? evalSDF(px, py, pz, true) : null;
+    vertSegs[i] = m?.seg;
+    const crotch = m?.crotchProximity ?? 0;
 
-    // Compute realistic weathered bark vertex colors (moss, lichen, crotch runoff, wounds, hollows!)
+    // Compute weathered bark vertex colors (moss, lichen, crotch runoff).
     let factor = 1.0;
     let warmth = 0.0;
     if (barkShading > 0) {
@@ -968,8 +689,8 @@ export function buildSeamlessSdfWood(skeleton, detail = {}) {
       warmth += barkShading * 0.04 * soil;
 
       // Natural dark rainwater crotch staining & crevice AO right where branches weld!
-      if (m.crotchProximity > 0.05) {
-        factor *= 1 - barkShading * 0.30 * m.crotchProximity;
+      if (crotch > 0.05) {
+        factor *= 1 - barkShading * 0.30 * crotch;
       }
       // Subtle world-space anti-tiling macro mottling
       const macro = fbm3D(px * 0.52, py * 0.40, pz * 0.52, seed ^ 0x9e3779b1, 2);
@@ -978,20 +699,12 @@ export function buildSeamlessSdfWood(skeleton, detail = {}) {
       warmth += barkShading * (0.04 * macro);
     }
 
-    // Subtle dark gnarl shading on raised burls & healing callus lips
-    if (m.burlMask > 0.05) {
-      factor *= 1 - 0.14 * m.burlMask;
-    }
-    if (m.callusMask > 0.05) {
-      factor *= 1 - 0.36 * m.callusMask;
-    }
-
     let r = THREE.MathUtils.clamp(factor + warmth, 0.34, 1.18) * 255;
     let gr = THREE.MathUtils.clamp(factor + warmth * 0.3, 0.34, 1.16) * 255;
     let bl = THREE.MathUtils.clamp(factor - warmth * 0.85, 0.30, 1.14) * 255;
 
     // North-side & lower damp olive moss (strongest on upward/north-facing bark & roots)
-    if (mossStrength > 0 && m.woundMask < 0.35 && m.hollowMask < 0.35) {
+    if (mossStrength > 0) {
       const north = THREE.MathUtils.smoothstep(-g[2], -0.15, 0.65);
       const upCatch = THREE.MathUtils.smoothstep(g[1], 0.08, 0.72);
       const lowBias = 1 - THREE.MathUtils.smoothstep(py, 0.2, params.height * 0.45);
@@ -1008,7 +721,7 @@ export function buildSeamlessSdfWood(skeleton, detail = {}) {
     }
 
     // Chartreuse-gold & pale silver-sage lichen colonies
-    if (lichenStrength > 0 && m.woundMask < 0.30 && m.hollowMask < 0.30) {
+    if (lichenStrength > 0) {
       const upFacing = THREE.MathUtils.smoothstep(g[1], -0.15, 0.62);
       const ln = noise3D(px * 2.5, py * 2.1, pz * 2.5, seed ^ 0x6f1a2d79) * 0.5 + 0.5;
       const lichenAmt = THREE.MathUtils.clamp(
@@ -1023,29 +736,9 @@ export function buildSeamlessSdfWood(skeleton, detail = {}) {
       }
     }
 
-    // Exposed sapwood / weathered heartwood inside carved 3D wounds!
-    if (m.woundMask > 0.05) {
-      const grain = 0.88 + 0.16 * noise3D(px * 18.0, py * 2.6, pz * 18.0, seed ^ 0x77b13c9);
-      const woodR = THREE.MathUtils.lerp(244, 198, m.woundAge) * grain;
-      const woodG = THREE.MathUtils.lerp(204, 168, m.woundAge) * grain;
-      const woodB = THREE.MathUtils.lerp(146, 128, m.woundAge) * grain;
-      const e = THREE.MathUtils.clamp(m.woundMask, 0, 0.94);
-      r = r * (1 - e) + woodR * e;
-      gr = gr * (1 - e) + woodG * e;
-      bl = bl * (1 - e) + woodB * e;
-    }
-
-    // Deep shadowed heartwood rot inside hollow knotholes!
-    if (m.hollowMask > 0.05) {
-      const e = THREE.MathUtils.clamp(m.hollowMask, 0, 0.96);
-      r = r * (1 - e) + 46 * e;
-      gr = gr * (1 - e) + 36 * e;
-      bl = bl * (1 - e) + 28 * e;
-    }
-
-    vertColors[3 * i] = Math.max(0, Math.min(255, Math.round(r)));
-    vertColors[3 * i + 1] = Math.max(0, Math.min(255, Math.round(gr)));
-    vertColors[3 * i + 2] = Math.max(0, Math.min(255, Math.round(bl)));
+    vertColors[3 * i] = Math.max(0, Math.min(255, Math.round(r * shade)));
+    vertColors[3 * i + 1] = Math.max(0, Math.min(255, Math.round(gr * shade)));
+    vertColors[3 * i + 2] = Math.max(0, Math.min(255, Math.round(bl * shade)));
   }
 
   // =========================================================================
@@ -1054,10 +747,22 @@ export function buildSeamlessSdfWood(skeleton, detail = {}) {
   function projectUV(px, py, pz, seg) {
     if (!seg) return [0, 0];
     const pax = px - seg.ax, pay = py - seg.ay, paz = pz - seg.az;
-    // CRITICAL: Keep axial parameter tRaw UNCLAMPED for dist & radial projection!
-    // Clamping t to [0, 1] flattened Δv = 0 whenever a triangle straddled a segment boundary,
-    // causing severe vertical texture smearing along trunk & buttress rings.
-    const tRaw = (pax * seg.abx + pay * seg.aby + paz * seg.abz) * seg.invLenSq;
+    const ta = seg.fa.t, tb = seg.fb.t;
+    const dtx = tb.x - ta.x, dty = tb.y - ta.y, dtz = tb.z - ta.z;
+    // The axial parameter puts the point on the plane of the interpolated tangent. Neighboring
+    // segments share that plane at their joint, so UVs run through bends without a seam.
+    // It stays unclamped past both ends, where clamping would smear the texture along a ring.
+    let tRaw = (pax * seg.abx + pay * seg.aby + paz * seg.abz) * seg.invLenSq;
+    for (let i = 0; i < 2; i++) {
+      const inside = tRaw > 0 && tRaw < 1;
+      const at = Math.max(0, Math.min(1, tRaw));
+      const tx = ta.x + dtx * at, ty = ta.y + dty * at, tz = ta.z + dtz * at;
+      const rx = pax - seg.abx * tRaw, ry = pay - seg.aby * tRaw, rz = paz - seg.abz * tRaw;
+      let slope = seg.abx * tx + seg.aby * ty + seg.abz * tz;
+      if (inside) slope -= rx * dtx + ry * dty + rz * dtz;
+      if (Math.abs(slope) < 1e-6) break;
+      tRaw += (rx * tx + ry * ty + rz * tz) / slope;
+    }
     const tFrame = Math.max(0, Math.min(1, tRaw));
     const dx = pax - seg.abx * tRaw;
     const dy = pay - seg.aby * tRaw;
@@ -1077,20 +782,28 @@ export function buildSeamlessSdfWood(skeleton, detail = {}) {
     return [(ang / TURN) * seg.wrapsX, dist / seg.tileH + seg.barkOffset];
   }
 
-  const buffers = { verts: [], normals: [], uvs: [], colors: [], indices: [] };
-  // Reuse shared vertices whenever UV matches (only duplicate along the thin 0/1 UV seam!).
-  const vertSlotMap = new Map();
+  const buffers = { verts: [], normals: [], uvs: [], colors: [], indices: [], exposed: [] };
+  // A vertex is duplicated only where its UV differs, so normals stay smooth across UV seams.
+  const firstSlot = new Int32Array(totalVerts).fill(-1);
+  const nextSlot = [];
+  const slotU = [];
+  const slotV = [];
 
-  function emitVert(vi, u, v) {
-    const qKey = `${vi}|${Math.round(u * 256)}|${Math.round(v * 256)}`;
-    let idx = vertSlotMap.get(qKey);
-    if (idx !== undefined) return idx;
-    idx = buffers.verts.length / 3;
-    buffers.verts.push(curPos[3 * vi], curPos[3 * vi + 1], curPos[3 * vi + 2]);
+  function emitVert(vi, u, v, scale = 256) {
+    const qu = Math.round(u * scale);
+    const qv = Math.round(v * scale);
+    for (let slot = firstSlot[vi]; slot >= 0; slot = nextSlot[slot]) {
+      if (slotU[slot] === qu && slotV[slot] === qv) return slot;
+    }
+    const idx = nextSlot.length;
+    buffers.verts.push(positions[3 * vi], positions[3 * vi + 1], positions[3 * vi + 2]);
     buffers.normals.push(vertNormals[3 * vi], vertNormals[3 * vi + 1], vertNormals[3 * vi + 2]);
     buffers.uvs.push(u, v);
     buffers.colors.push(vertColors[3 * vi], vertColors[3 * vi + 1], vertColors[3 * vi + 2]);
-    vertSlotMap.set(qKey, idx);
+    nextSlot.push(firstSlot[vi]);
+    slotU.push(qu);
+    slotV.push(qv);
+    firstSlot[vi] = idx;
     return idx;
   }
 
@@ -1101,13 +814,19 @@ export function buildSeamlessSdfWood(skeleton, detail = {}) {
     return s0 ?? s1 ?? s2;
   }
 
+  // Each vertex projects on its own segment of the triangle's chain, so shared vertices agree.
+  function segmentOn(vi, seg) {
+    const own = vertSegs[vi];
+    return own && seg && own.chainId === seg.chainId ? own : seg;
+  }
+
   function emitTri(i0, i1, i2) {
     // Surface Nets quads are already 100% topologically consistent outward CCW!
-    // Never flip individual triangles based on local gradient dot products (which caused gaps at sharp hollow lips).
+    // Individual triangles are never flipped by gradient tests, which would break that consistency.
     const seg = pickTriSeg(i0, i1, i2);
-    const uv0 = projectUV(curPos[3 * i0], curPos[3 * i0 + 1], curPos[3 * i0 + 2], seg);
-    const uv1 = projectUV(curPos[3 * i1], curPos[3 * i1 + 1], curPos[3 * i1 + 2], seg);
-    const uv2 = projectUV(curPos[3 * i2], curPos[3 * i2 + 1], curPos[3 * i2 + 2], seg);
+    const uv0 = projectUV(clean[3 * i0], clean[3 * i0 + 1], clean[3 * i0 + 2], segmentOn(i0, seg));
+    const uv1 = projectUV(clean[3 * i1], clean[3 * i1 + 1], clean[3 * i1 + 2], segmentOn(i1, seg));
+    const uv2 = projectUV(clean[3 * i2], clean[3 * i2 + 1], clean[3 * i2 + 2], segmentOn(i2, seg));
     const w = seg ? seg.wrapsX : 1;
     if (uv1[0] - uv0[0] > w * 0.5) uv1[0] -= w;
     else if (uv1[0] - uv0[0] < -w * 0.5) uv1[0] += w;
@@ -1121,21 +840,23 @@ export function buildSeamlessSdfWood(skeleton, detail = {}) {
     );
   }
 
-  for (let q = 0; q < quads.length; q++) {
-    const [a, b, c, d] = quads[q];
-    // Split quad along shorter diagonal for cleaner curvature flow
-    const dAC = Math.hypot(curPos[3 * a] - curPos[3 * c], curPos[3 * a + 1] - curPos[3 * c + 1], curPos[3 * a + 2] - curPos[3 * c + 2]);
-    const dBD = Math.hypot(curPos[3 * b] - curPos[3 * d], curPos[3 * b + 1] - curPos[3 * d + 1], curPos[3 * b + 2] - curPos[3 * d + 2]);
-    if (dAC <= dBD) {
+  for (let t = 0; t < kinds.length; t++) {
+    if (removed[t]) continue;
+    const a = tris[3 * t], b = tris[3 * t + 1], c = tris[3 * t + 2];
+    if (kinds[t] === SURFACE.bark) {
       emitTri(a, b, c);
-      emitTri(a, c, d);
-    } else {
-      emitTri(a, b, d);
-      emitTri(b, c, d);
+      continue;
     }
+    const exposed = kinds[t] === SURFACE.exposed;
+    const [ua, va, ub, vb, uc, vc] = surface.uvs[t];
+    // Atlas coordinates are fine, so their corners only merge when they really match.
+    const scale = exposed ? 65536 : 4096;
+    (exposed ? buffers.exposed : buffers.indices).push(
+      emitVert(a, ua, va, scale), emitVert(b, ub, vb, scale), emitVert(c, uc, vc, scale),
+    );
   }
 
-  // Pulls a tube vertex toward its axis until it lies under the refined surface.
+  // Pulls a tube vertex toward its axis until it lies under the welded surface.
   function tuckInside(vertex, axisPoint) {
     const margin = voxelSize * 0.35;
     if (evalSDF(vertex.x, vertex.y, vertex.z) <= -margin) return;
@@ -1154,11 +875,9 @@ export function buildSeamlessSdfWood(skeleton, detail = {}) {
   return {
     buffers,
     sdfCoverage,
-    tuckInside: refined ? tuckInside : undefined,
+    tuckInside,
     stats: {
-      activeWounds: features.wounds.length,
-      activeHollows: features.hollows.length,
-      burlCount: features.burls.length,
+      ...featureStats,
       weldedForks: Math.max(0, heavyChains.length - 1),
     },
   };

@@ -9,6 +9,7 @@ import { exportUSDA } from '../export/usd.js';
 import { buildRemixMod, REMIX_UNITS, REMIX_QUALITY } from '../export/remix.js';
 import { createZip } from '../export/zip.js';
 import { leafColorScale } from '../export/leaf-albedo.js';
+import { hasExposedWood } from '../export/wood-parts.js';
 import { createBrowserRemixTextureProvider } from './remix-textures-browser.js';
 import { StudioScene } from './scene.js';
 import { TextureManager } from './textures.js';
@@ -88,6 +89,7 @@ function applySpeciesTextures() {
   texturesReady = (async () => {
     const [barkLabel] = await Promise.all([
       textures.applyBark(tree.woodMaterial, tree.params.bark.preset),
+      textures.applyExposedWood(tree.exposedWoodMaterial),
       textures.applyFoliage(tree.foliageMaterial, tree.params.foliage.shape),
     ]);
     state.barkLabel = barkLabel;
@@ -147,6 +149,10 @@ async function beginExport(message) {
   }
 }
 
+function applyWireframe() {
+  for (const material of [...tree.woodMaterials, tree.foliageMaterial]) material.wireframe = state.wireframe;
+}
+
 function runRebuild(regrow = false, frameCamera = false) {
   let growMs = 0;
   if (regrow || !tree.skeleton) {
@@ -160,8 +166,7 @@ function runRebuild(regrow = false, frameCamera = false) {
     : { targetTris: state.targetTris, leafTier: state.leafTier };
   const stats = tree.rebuild(detail, false);
   tree.foliageMesh.visible = !state.bareWood;
-  tree.woodMaterial.wireframe = state.wireframe;
-  tree.foliageMaterial.wireframe = state.wireframe;
+  applyWireframe();
   updateHud(stats, growMs);
   if (frameCamera) studio.focusPreset('full', tree);
   return stats;
@@ -250,8 +255,7 @@ btnBareWood.addEventListener('click', () => {
 const btnWireframe = document.getElementById('btn-wireframe');
 btnWireframe.addEventListener('click', () => {
   state.wireframe = !state.wireframe;
-  tree.woodMaterial.wireframe = state.wireframe;
-  tree.foliageMaterial.wireframe = state.wireframe;
+  applyWireframe();
   btnWireframe.classList.toggle('active', state.wireframe);
 });
 
@@ -340,11 +344,13 @@ document.getElementById('btn-export-glb').addEventListener('click', async () => 
     await texturesReady;
     tree.foliageMesh.visible = true;
     const leafScale = leafColorScale([tree.foliageMesh.geometry]);
-    const { glbTextures } = await textures.collectExportTextures(tree.params, leafScale);
+    const { glbTextures } = await textures.collectExportTextures(tree.params, leafScale, {
+      exposedWood: hasExposedWood(tree.woodMesh.geometry),
+    });
     const buf = await exportGLB(tree, { binary: true, textures: glbTextures, leafScale });
     const tag = state.lod ?? `${Math.round(state.targetTris / 1000)}k`;
     downloadBlob(new Blob([buf], { type: 'model/gltf-binary' }), `${tree.params.id}_s${tree.params.seed}_${tag}.glb`);
-    showToast('GLB exported with embedded bark & foliage PBR textures!');
+    showToast('GLB exported with embedded wood & foliage PBR textures!');
   } catch (err) {
     showToast(`GLB export failed: ${err.message}`);
   } finally {
@@ -361,7 +367,9 @@ document.getElementById('btn-export-usd').addEventListener('click', async () => 
     const tag = state.lod ? state.lod.toUpperCase() : `${Math.round(state.targetTris / 1000)}k`;
     const stem = `${tree.params.id}_s${tree.params.seed}_${tag}`;
     const leafScale = leafColorScale([tree.foliageMesh.geometry]);
-    const { zipEntries, usdPaths } = await textures.collectExportTextures(tree.params, leafScale);
+    const { zipEntries, usdPaths } = await textures.collectExportTextures(tree.params, leafScale, {
+      exposedWood: hasExposedWood(tree.woodMesh.geometry),
+    });
     const usdBytes = exportUSDA(tree, { texturePaths: usdPaths, leafScale });
     const zipBytes = createZip([
       { name: `${stem}.usd`, data: usdBytes },
@@ -382,7 +390,9 @@ document.getElementById('btn-export-usd-lods').addEventListener('click', async (
     // All LODs share one albedo texture, so they share one scale.
     const lods = REALTIME_LOD_KEYS.map(key => ({ key, ...tree.buildGeometries(LOD_PRESETS[key]) }));
     const leafScale = leafColorScale(lods.map(l => l.foliage));
-    const { zipEntries, usdPaths } = await textures.collectExportTextures(tree.params, leafScale);
+    const { zipEntries, usdPaths } = await textures.collectExportTextures(tree.params, leafScale, {
+      exposedWood: lods.some(l => hasExposedWood(l.wood)),
+    });
     const entries = [];
     for (const { key, wood, foliage } of lods) {
       const usdBytes = exportUSDA(tree, { texturePaths: usdPaths, geometries: { wood, foliage }, leafScale });
@@ -405,7 +415,9 @@ document.getElementById('btn-export-lods').addEventListener('click', async () =>
     await texturesReady;
     const lods = REALTIME_LOD_KEYS.map(key => ({ key, ...tree.buildGeometries(LOD_PRESETS[key]) }));
     const leafScale = leafColorScale(lods.map(l => l.foliage));
-    const { glbTextures } = await textures.collectExportTextures(tree.params, leafScale);
+    const { glbTextures } = await textures.collectExportTextures(tree.params, leafScale, {
+      exposedWood: lods.some(l => hasExposedWood(l.wood)),
+    });
     const root = new THREE.Group();
     root.name = `${tree.params.id}_LODs`;
     const tempGeos = [];
@@ -413,7 +425,7 @@ document.getElementById('btn-export-lods').addEventListener('click', async () =>
       tempGeos.push(wood, foliage);
       const lodGroup = new THREE.Group();
       lodGroup.name = key.toUpperCase();
-      const wm = new THREE.Mesh(wood, tree.woodMaterial);
+      const wm = new THREE.Mesh(wood, tree.woodMaterials);
       wm.name = `Wood_${key.toUpperCase()}`;
       const fm = new THREE.Mesh(foliage, tree.foliageMaterial);
       fm.name = `Foliage_${key.toUpperCase()}`;

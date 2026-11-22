@@ -397,7 +397,7 @@ export function buildSidebarUI(container, {
   const remixQuality = remixSelect('Quality', [
     ['ultra', 'Ultra (1.5M to 4M tris)'],
     ['high', 'High Poly (0.6M to 1.6M tris)'],
-    ['hero', 'Hero (60k to 240k tris)'],
+    ['hero', 'Hero (60k to 250k tris)'],
     ['lite', 'Lite (50k to 200k tris)'],
   ], 'hero');
   const remixUpAxis = remixSelect('Up Axis', [['Y', 'Y up'], ['Z', 'Z up']], 'Y');

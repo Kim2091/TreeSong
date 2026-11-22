@@ -1,6 +1,6 @@
 /**
  * TreeSong Web App PBR Texture Manager
- * - Loads bundled PBR foliage & bark sets with anisotropy & sRGB color spaces
+ * - Loads bundled PBR foliage, bark and exposed wood sets with anisotropy & sRGB color spaces
  * - Supports drag-and-drop / file-picker loading of PolyHaven, FreePBR, and custom PBR bark sets
  * - Automatically detects DirectX vs OpenGL normal maps and packed ARM (AO/Roughness/Metallic) maps
  */
@@ -9,6 +9,7 @@ import {
   BARK_CATALOG,
   getBundledBarkUrls,
   getBundledFoliageUrls,
+  getExposedWoodUrls,
   classifyPbrFiles,
 } from '../core/texture-catalog.js';
 import { bakeLeafAlbedo } from '../export/leaf-albedo.js';
@@ -20,8 +21,15 @@ async function encodeJpeg({ width, height, data }) {
   canvas.height = height;
   canvas.getContext('2d').putImageData(new ImageData(data, width, height), 0, 0);
   const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.95));
-  if (!blob) throw new Error('Could not encode the leaf albedo.');
+  if (!blob) throw new Error('Could not encode an export texture.');
   return new Uint8Array(await blob.arrayBuffer());
+}
+
+/** Turns a DirectX normal map (green down) into the OpenGL one that GLB and USD expect. */
+function toOpenGLNormal({ width, height, data }) {
+  const out = new Uint8ClampedArray(data);
+  for (let i = 1; i < out.length; i += 4) out[i] = 255 - out[i];
+  return { width, height, data: out };
 }
 
 export class TextureManager {
@@ -154,25 +162,27 @@ export class TextureManager {
     material.needsUpdate = true;
   }
 
-  getUsdTexturePaths(params) {
-    const custom = this.customBarks.get(params.bark.preset);
-    const bark = custom
-      ? {
-          color: custom.filenames.color ? `./textures/bark/${custom.filenames.color}` : null,
-          normal: custom.filenames.normal ? `./textures/bark/${custom.filenames.normal}` : null,
-          roughness: custom.filenames.roughness ? `./textures/bark/${custom.filenames.roughness}` : null,
-        }
-      : getBundledBarkUrls(params.bark.preset, './textures/bark');
+  async applyExposedWood(material) {
+    const urls = getExposedWoodUrls('./textures/wood');
+    const [map, normalMap, roughnessMap] = await Promise.all([
+      this._loadTex(urls.color, { srgb: true, repeat: false }),
+      this._loadTex(urls.normal, { srgb: false, repeat: false }),
+      this._loadTex(urls.roughness, { srgb: false, repeat: false }),
+    ]);
 
-    const foliage = getBundledFoliageUrls(params.foliage.shape, './textures/foliage');
-    return { bark, foliage };
+    material.map = map;
+    material.normalMap = normalMap;
+    material.roughnessMap = roughnessMap;
+    material.roughness = roughnessMap ? 1.0 : 0.9;
+    material.needsUpdate = true;
   }
 
   /**
    * Fetch the actual binary PBR texture maps (both bundled PolyHaven/foliage maps and
-   * custom dropped barks) for portable ZIP/USD/GLB exports.
+   * custom dropped barks) for portable ZIP/USD/GLB exports. The exposed wood atlas is included
+   * only when `exposedWood` is set, because not every tree has exposed wood.
    */
-  async collectExportTextures(params, leafScale) {
+  async collectExportTextures(params, leafScale, { exposedWood = false } = {}) {
     const custom = this.customBarks.get(params.bark.preset);
     const barkUrls = custom ? custom.urls : getBundledBarkUrls(params.bark.preset, './textures/bark');
     const leafUrls = getBundledFoliageUrls(params.foliage.shape, './textures/foliage');
@@ -190,8 +200,8 @@ export class TextureManager {
     const mimeFor = (name) => (/\.png$/i.test(name) ? 'image/png' : /\.webp$/i.test(name) ? 'image/webp' : 'image/jpeg');
     const zipEntries = [];
     const usedNames = new Set();
-    const usdPaths = { bark: {}, foliage: {} };
-    const glbTextures = { bark: {}, foliage: {} };
+    const usdPaths = { bark: {}, exposedWood: {}, foliage: {} };
+    const glbTextures = { bark: {}, exposedWood: {}, foliage: {} };
 
     const uniqueTexPath = (basename, fallbackPrefix) => {
       let clean = basename.replace(/[^a-zA-Z0-9._-]/g, '_');
@@ -203,13 +213,29 @@ export class TextureManager {
     for (const slot of ['color', 'normal', 'roughness']) {
       const url = barkUrls[slot];
       const fileObj = custom?.files?.[slot] ?? null;
-      const bytes = await readBytes(url, fileObj);
+      let bytes = await readBytes(url, fileObj);
       if (!bytes || bytes.length === 0) continue;
-      const basename = fileObj?.name || url.split('/').pop();
+      let basename = fileObj?.name || url.split('/').pop();
+      if (slot === 'normal' && custom?.isDirectXNormal) {
+        bytes = await encodeJpeg(toOpenGLNormal(await decodeImageUrl(url)));
+        basename = `${basename.replace(/\.[^.]+$/, '')}_OpenGL.jpg`;
+      }
       const rel = uniqueTexPath(basename, 'bark');
       zipEntries.push({ name: rel, data: bytes });
       usdPaths.bark[slot] = rel;
       glbTextures.bark[slot] = { bytes, mimeType: mimeFor(basename), name: basename.replace(/\.[^.]+$/, '') };
+    }
+
+    if (exposedWood) {
+      for (const [slot, url] of Object.entries(getExposedWoodUrls('./textures/wood'))) {
+        const bytes = await readBytes(url, null);
+        if (!bytes || bytes.length === 0) throw new Error(`Could not load ${url}.`);
+        const basename = url.split('/').pop();
+        const rel = uniqueTexPath(basename, 'wood');
+        zipEntries.push({ name: rel, data: bytes });
+        usdPaths.exposedWood[slot] = rel;
+        glbTextures.exposedWood[slot] = { bytes, mimeType: mimeFor(basename), name: basename.replace(/\.[^.]+$/, '') };
+      }
     }
 
     for (const slot of ['color', 'normal', 'roughness', 'subsurface']) {
