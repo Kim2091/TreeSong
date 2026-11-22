@@ -368,6 +368,10 @@ input[type="range"] {
   gap: 5px;
 }
 
+.seg-group.pair {
+  grid-template-columns: repeat(2, 1fr);
+}
+
 .seg-btn {
   background: var(--panel-alt);
   color: var(--muted);

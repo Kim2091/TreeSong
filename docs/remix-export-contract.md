@@ -3,10 +3,75 @@
 Shared spec between the texture generator (`src/export/remix-textures.js`) and the
 Remix exporter (`src/export/remix.js`). Both sides must follow it exactly.
 
+## Asset files
+
+A Remix zip holds:
+
+- `assets/<name>.usdc`: the tree, as binary USD (crate 0.8.0) written by `src/export/usdc.js`
+- `assets/textures/*.dds`: the textures below, referenced as `./textures/<file>`
+- `mod.usda`: only with an anchor hash. A small text layer whose `TreeSongTree` prim references
+  `./assets/<name>.usdc` under `/RootNode/meshes/mesh_<HASH>`
+
+The asset has this layout:
+
+```
+/TreeSongTree              Xform, kind = component, the default prim
+  Wood                     Mesh, single-sided, bound to Looks/Bark
+  Foliage                  Mesh, double-sided, bound to Looks/Leaves
+  Looks                    Scope
+    Bark, Leaves           Material, outputs:mdl:surface connected to Shader.outputs:out
+      Shader               Shader, AperturePBR_Opacity
+```
+
+Meshes are right-handed triangle lists without subdivision:
+
+| Property | Type | Interpolation |
+|---|---|---|
+| `extent` | `float3[]` | |
+| `faceVertexCounts`, `faceVertexIndices` | `int[]` | |
+| `points` | `point3f[]` | |
+| `normals` | `normal3f[]` | vertex |
+| `primvars:st` | `texCoord2f[]` | vertex |
+
+Shader constants must keep these types, because the runtime takes the value from the `VtValue`
+without conversion. It reads the `int` wrap modes as `uint8_t`, which is their low byte.
+
+| Input | Type | Bark | Leaves |
+|---|---|---|---|
+| `*_texture` | `asset`, colorSpace auto | 3 maps | 4 maps |
+| `subsurface_measurement_distance` | `float` | | 0.01 |
+| `subsurface_single_scattering_albedo` | `color3f` | | (0.7, 0.8, 0.45) |
+| `metallic_constant` | `float` | 0 | 0 |
+| `opacity_constant` | `float` | 1 | 1 |
+| `use_legacy_alpha_state`, `blend_enabled` | `bool` | false | false |
+| `wrap_mode_u`, `wrap_mode_v` | `int` | 1 (repeat) | 0 (clamp) |
+
+The stage sets `upAxis` and `metersPerUnit`. Positions are already converted to both, so the prims
+have no transforms.
+
+Leaf normals blend the leaf's own normal toward the crown normal by
+`geometry.userData.pathTracedNormalBlend`, or by `PATH_TRACED_NORMAL_BLEND` when that is not set.
+
+### Binary format
+
+The writer covers only what this asset needs:
+
+- Float arrays are stored raw and 8-byte aligned.
+- Integer arrays of 16 values or more, and the structural sections, use the crate integer coding
+  with literal-only LZ4 blocks.
+- Connection and relationship targets must be specs of the same layer.
+
+USD memory-maps `.usdc` files. On Windows a file cannot be overwritten while the runtime or the
+Toolkit has it loaded (error 1224), so close them before replacing an asset, or use a new name.
+
+`buildRemixAsset` returns the layer as a plain object, which `writeUsdc` serializes. Tests can
+inspect that object directly.
+
 ## Why
 
 The RTX Remix runtime ([reference source](https://github.com/RemixProjGroup/dxvk-remix)):
 
+- opens referenced `.usda` and `.usdc` layers through the same USD stage;
 - loads only `.dds` textures (`src/dxvk/rtx_render/rtx_asset_data_manager.cpp`, `findAsset`);
 - reads only AperturePBR shader inputs (`src/dxvk/rtx_render/rtx_material_data.h`,
   `LIST_OPAQUE_MATERIAL_TEXTURES` / `LIST_OPAQUE_MATERIAL_CONSTANTS`, read as `inputs:<name>`

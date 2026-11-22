@@ -2,20 +2,21 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import * as THREE from 'three';
 import { SPECIES_LIST, LeafShape } from '../src/core/species.js';
 import { TreeSongTree, LOD_PRESETS, REALTIME_LOD_KEYS } from '../src/core/tree.js';
-import { getLeafTemplates } from '../src/core/foliage.js';
+import { getLeafTemplates, PATH_TRACED_NORMAL_BLEND } from '../src/core/foliage.js';
 import { BARK_CATALOG, classifyPbrFiles, getBundledBarkUrls, getBundledFoliageUrls } from '../src/core/texture-catalog.js';
 import { exportGLB } from '../src/export/glb.js';
-import { exportUSDA } from '../src/export/usd.js';
+import { exportUSDA, foliageNormalsForPathTracing } from '../src/export/usd.js';
 import { createZip } from '../src/export/zip.js';
 import { leafColorScale, bakeLeafAlbedo } from '../src/export/leaf-albedo.js';
 import { createNodeRemixTextureProvider, decodeImageFile } from '../src/cli/remix-images.js';
 import { FOLIAGE_CATALOG } from '../src/core/texture-catalog.js';
 import {
-  buildRemixAssetUsda, buildRemixMod, leafAtlasTileBounds, normalizeAnchorHash, remixTextureSet,
+  REMIX_QUALITY, buildRemixAsset, buildRemixMod, leafAtlasTileBounds, normalizeAnchorHash, remixTextureSet,
 } from '../src/export/remix.js';
 import {
   DXGI_BC1_UNORM, DXGI_BC5_UNORM, buildRemixTextureJob, createRemixTextureProvider, decodeBC1, decodeBC5,
@@ -261,7 +262,7 @@ test('GLB binary exporter embeds PBR textures and RTX Remix USD ZIP bundles text
   assert.ok(folMat?.pbrMetallicRoughness?.metallicRoughnessTexture, 'FoliageMaterial missing embedded metallicRoughnessTexture');
 
   // USDA RTX Remix check + PKZIP bundle check (UsdPreviewSurface + surfaceTint + MaterialX SSS)
-  const usda = exportUSDA(tree, {
+  const usdBytes = exportUSDA(tree, {
     texturePaths: {
       bark: { color: 'textures/sakura_bark_diff_1k.jpg', normal: 'textures/sakura_bark_nor_gl_1k.jpg', roughness: 'textures/sakura_bark_rough_1k.jpg' },
       foliage: {
@@ -272,6 +273,8 @@ test('GLB binary exporter embeds PBR textures and RTX Remix USD ZIP bundles text
       },
     },
   });
+  assert.ok(usdBytes instanceof Uint8Array, 'USD text is returned as UTF-8 bytes');
+  const usda = new TextDecoder().decode(usdBytes);
   assert.ok(usda.startsWith('#usda 1.0'));
   assert.ok(usda.includes('metersPerUnit = 1.0'));
   assert.ok(usda.includes('upAxis = "Y"'));
@@ -289,7 +292,7 @@ test('GLB binary exporter embeds PBR textures and RTX Remix USD ZIP bundles text
   assert.ok(usda.includes('@textures/cherry_blossom_Subsurface.png@'));
 
   const zipBytes = createZip([
-    { name: 'cherry_blossom.usd', data: usda },
+    { name: 'cherry_blossom.usd', data: usdBytes },
     { name: 'textures/sakura_bark_diff_1k.jpg', data: glbTextures.bark.color.bytes },
     { name: 'textures/cherry_blossom_Color.jpg', data: glbTextures.foliage.color.bytes },
   ]);
@@ -323,16 +326,12 @@ test('all bundled PolyHaven, photo, and foliage PBR maps exist on disk', () => {
   }
 });
 
-function parseUsdaArray(text, meshName, decl) {
-  const meshStart = text.indexOf(`def Mesh "${meshName}"`);
-  const start = text.indexOf(decl, meshStart);
-  const open = text.indexOf('[', start + decl.length);
-  const close = text.indexOf(']', open);
-  return text.slice(open + 1, close);
-}
-
-function parseTuples(body) {
-  return [...body.matchAll(/\(([^)]*)\)/g)].map(m => m[1].split(',').map(Number));
+/** The prim or property at a USD path in a layer description. */
+function findSpec(layer, usdPath) {
+  const [primPath, property] = usdPath.split('.');
+  let prim = { children: layer.prims };
+  for (const name of primPath.split('/').filter(Boolean)) prim = prim?.children?.find(p => p.name === name);
+  return property ? prim?.properties?.find(p => p.name === property) : prim;
 }
 
 const fakeDds = { get: async () => new Uint8Array([0x44, 0x44, 0x53, 0x20, 0, 0, 0, 0]) };
@@ -346,42 +345,72 @@ test('RTX Remix asset: AperturePBR materials, right-handed meshes, atlas st insi
   assert.ok(used.size >= 4, `expected several leaf atlas tiles, got ${[...used]}`);
   for (const t of used) assert.ok(Number.isInteger(t) && t >= 0 && t <= 7, `invalid tile ${t}`);
 
-  const usda = buildRemixAssetUsda(tree, { wood, foliage }, { upAxis: 'Y', metersPerUnit: 1 });
-  assert.ok(usda.startsWith('#usda 1.0'));
-  assert.ok(usda.includes('defaultPrim = "TreeSongTree"'));
-  assert.ok(usda.includes('uniform asset info:mdl:sourceAsset = @AperturePBR_Opacity.mdl@'));
-  assert.ok(usda.includes('uniform token info:mdl:sourceAsset:subIdentifier = "AperturePBR_Opacity"'));
-  assert.ok(usda.includes('token outputs:mdl:surface.connect = </TreeSongTree/Looks/Leaves/Shader.outputs:out>'));
-  assert.ok(usda.includes('def Shader "Shader"'));
-  assert.equal(usda.split('uniform token orientation = "rightHanded"').length - 1, 2);
-  assert.ok(!usda.includes('displayColor'));
-  assert.ok(usda.includes('@./textures/leaf_sugar_maple_albedo.dds@'));
-  assert.ok(usda.includes('@./textures/leaf_sugar_maple_transmittance.dds@'));
-  assert.ok(usda.includes('@./textures/leaf_maple_normal.dds@'));
-  assert.ok(usda.includes(`@./textures/bark_${tree.params.bark.preset}_albedo.dds@`));
-  assert.ok(usda.includes('float inputs:subsurface_measurement_distance = 0.01'));
-  assert.ok(usda.includes('upAxis = "Y"'));
+  const layer = buildRemixAsset(tree, { wood, foliage }, { upAxis: 'Y', metersPerUnit: 1 });
+  const get = usdPath => findSpec(layer, `/TreeSongTree/${usdPath}`);
+  assert.equal(layer.defaultPrim, 'TreeSongTree');
+  assert.equal(layer.upAxis, 'Y');
+  assert.equal(findSpec(layer, '/TreeSongTree').kind, 'component');
+  assert.deepEqual(get('Looks/Leaves/Shader.info:mdl:sourceAsset'), {
+    name: 'info:mdl:sourceAsset', typeName: 'asset', uniform: true, value: 'AperturePBR_Opacity.mdl',
+  });
+  assert.equal(get('Looks/Leaves/Shader.info:mdl:sourceAsset:subIdentifier').value, 'AperturePBR_Opacity');
+  assert.equal(get('Looks/Leaves.outputs:mdl:surface').connect, '/TreeSongTree/Looks/Leaves/Shader.outputs:out');
+  for (const [mesh, material] of [['Wood', 'Bark'], ['Foliage', 'Leaves']]) {
+    assert.equal(get(`${mesh}.material:binding`).target, `/TreeSongTree/Looks/${material}`);
+    assert.equal(get(`${mesh}.orientation`).value, 'rightHanded');
+    assert.equal(get(`${mesh}.doubleSided`).value, mesh === 'Foliage');
+    assert.equal(get(`${mesh}.primvars:displayColor`), undefined);
+  }
 
-  const st = parseTuples(parseUsdaArray(usda, 'Foliage', 'texCoord2f[] primvars:st'));
-  assert.equal(st.length, tiles.length);
-  for (let i = 0; i < st.length; i++) {
-    const [u, v] = st[i];
+  // The runtime reads constants without conversion, so each type matters.
+  const inputs = Object.fromEntries(get('Looks/Leaves/Shader').properties
+    .filter(p => p.name.startsWith('inputs:'))
+    .map(p => [p.name.slice(7), [p.typeName, p.value]]));
+  assert.deepEqual(inputs, {
+    diffuse_texture: ['asset', './textures/leaf_sugar_maple_albedo.dds'],
+    normalmap_texture: ['asset', './textures/leaf_maple_normal.dds'],
+    reflectionroughness_texture: ['asset', './textures/leaf_maple_roughness.dds'],
+    subsurface_transmittance_texture: ['asset', './textures/leaf_sugar_maple_transmittance.dds'],
+    subsurface_measurement_distance: ['float', 0.01],
+    subsurface_single_scattering_albedo: ['color3f', [0.7, 0.8, 0.45]],
+    metallic_constant: ['float', 0],
+    opacity_constant: ['float', 1],
+    use_legacy_alpha_state: ['bool', false],
+    blend_enabled: ['bool', false],
+    wrap_mode_u: ['int', 0],
+    wrap_mode_v: ['int', 0],
+  });
+  const barkAlbedo = get('Looks/Bark/Shader.inputs:diffuse_texture');
+  assert.equal(barkAlbedo.value, `./textures/bark_${tree.params.bark.preset}_albedo.dds`);
+  assert.equal(barkAlbedo.colorSpace, 'auto');
+  assert.equal(get('Looks/Bark/Shader.inputs:wrap_mode_u').value, 1);
+
+  const st = get('Foliage.primvars:st').value;
+  assert.equal(st.length, tiles.length * 2);
+  for (let i = 0; i < tiles.length; i++) {
+    const u = st[i * 2];
+    const v = st[i * 2 + 1];
     assert.ok(u >= 0 && u <= 1 && v >= 0 && v <= 1, `st out of range at ${i}: ${u}, ${v}`);
     const b = leafAtlasTileBounds(tiles[i]);
     assert.ok(u > b.uMin && u < b.uMax && v > b.vMin && v < b.vMax, `st ${u}, ${v} outside tile ${tiles[i]}`);
   }
 
   // Z-up in centimeters: the tree top moves to +Z and scales by 100.
-  const yPts = parseTuples(parseUsdaArray(usda, 'Foliage', 'point3f[] points'));
-  const topYm = Math.max(...yPts.map(p => p[1]));
-  const zUp = buildRemixAssetUsda(tree, { wood, foliage }, { upAxis: 'Z', metersPerUnit: 0.01 });
-  assert.ok(zUp.includes('upAxis = "Z"'));
-  assert.ok(zUp.includes('metersPerUnit = 0.01'));
-  const zPts = parseTuples(parseUsdaArray(zUp, 'Foliage', 'point3f[] points'));
-  const topZ = Math.max(...zPts.map(p => p[2]));
-  const maxAbsY = Math.max(...zPts.map(p => Math.abs(p[1])));
+  const maxOf = (points, axis, fn = v => v) => {
+    let max = -Infinity;
+    for (let i = axis; i < points.length; i += 3) max = Math.max(max, fn(points[i]));
+    return max;
+  };
+  const topYm = maxOf(get('Foliage.points').value, 1);
+  const zUp = buildRemixAsset(tree, { wood, foliage }, { upAxis: 'Z', metersPerUnit: 0.01 });
+  assert.equal(zUp.upAxis, 'Z');
+  assert.equal(zUp.metersPerUnit, 0.01);
+  const zPts = findSpec(zUp, '/TreeSongTree/Foliage.points').value;
+  const topZ = maxOf(zPts, 2);
+  const maxAbsY = maxOf(zPts, 1, Math.abs);
   assert.ok(Math.abs(topZ - topYm * 100) < 0.5, `Z-up top ${topZ} should be ${topYm * 100}`);
   assert.ok(topZ > maxAbsY, 'tree height should lie along +Z');
+  assert.equal(findSpec(zUp, '/TreeSongTree/Foliage.extent').value[5], topZ, 'extent follows the points');
 
   wood.dispose();
   foliage.dispose();
@@ -403,7 +432,7 @@ test('RTX Remix mod: mod.usda only with a valid anchor hash, custom bark falls b
   const plain = await buildRemixMod(tree, { textures: fakeDds, geometries, assetName: 'tree' });
   assert.ok(!plain.entries.some(e => e.name === 'mod.usda'));
   assert.equal(plain.modIncluded, false);
-  assert.ok(plain.entries.some(e => e.name === 'assets/tree.usda'));
+  assert.ok(plain.entries.some(e => e.name === 'assets/tree.usdc'));
   assert.ok(plain.entries.some(e => e.name === 'assets/textures/leaf_ginkgo_albedo.dds'));
   assert.ok(plain.entries.some(e => e.name === 'assets/textures/leaf_ginkgo_normal.dds'), 'unfolded shapes still get a normal map');
 
@@ -416,7 +445,7 @@ test('RTX Remix mod: mod.usda only with a valid anchor hash, custom bark falls b
   assert.ok(modUsda, 'mod.usda expected with a valid hash');
   assert.ok(modUsda.data.includes('def "RootNode"'));
   assert.ok(modUsda.data.includes('def "mesh_0123456789ABCDEF"'));
-  assert.ok(modUsda.data.includes('prepend references = @./assets/tree.usda@'));
+  assert.ok(modUsda.data.includes('prepend references = @./assets/tree.usdc@'));
   const zip = createZip(mod.entries);
   const zv = new DataView(zip.buffer, zip.byteOffset, zip.byteLength);
   assert.equal(zv.getUint16(zip.length - 12, true), mod.entries.length);
@@ -434,6 +463,41 @@ test('RTX Remix mod: mod.usda only with a valid anchor hash, custom bark falls b
   wood.dispose();
   foliage.dispose();
   tree.dispose();
+});
+
+test('foliage normals use the blend weight stored on the geometry', () => {
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('leafLocalNormal', new THREE.Float32BufferAttribute([1, 0, 0], 3));
+  geometry.setAttribute('leafCanopyNormal', new THREE.Float32BufferAttribute([0, 1, 0], 3));
+  for (const blend of [undefined, 0, 0.1, 1]) {
+    if (blend !== undefined) geometry.userData.pathTracedNormalBlend = blend;
+    const weight = blend ?? PATH_TRACED_NORMAL_BLEND;
+    const [x, y] = foliageNormalsForPathTracing(geometry).array;
+    const length = Math.hypot(1 - weight, weight);
+    assert.ok(Math.abs(x - (1 - weight) / length) < 1e-6, `x at blend ${blend}`);
+    assert.ok(Math.abs(y - weight / length) < 1e-6, `y at blend ${blend}`);
+  }
+});
+
+test('Remix qualities and CLI options accept the high-poly levels and reject unknown values', async () => {
+  assert.deepEqual(REMIX_QUALITY, { ultra: 'ultra', high: 'high', hero: 'remix', lite: 'remixLite' });
+  for (const key of Object.values(REMIX_QUALITY)) assert.ok(LOD_PRESETS[key], `missing LOD preset ${key}`);
+
+  const tree = new TreeSongTree('white_oak');
+  await assert.rejects(buildRemixMod(tree, { textures: fakeDds, quality: 'best' }), /Unknown Remix quality "best"/);
+  tree.dispose();
+
+  const cli = path.resolve(PUBLIC_DIR, '../src/cli/index.js');
+  for (const [args, message] of [
+    [['generate', '--lod', 'lod9'], /--lod must be one of .*high.*got "lod9"/],
+    [['batch', '--lods', 'lod0,nope'], /--lods must be one of .*ultra.*got "lod0,nope"/],
+    [['generate', '--format', 'remix', '--remix-quality', 'best'], /--remix-quality must be one of ultra, high, hero, lite/],
+    [['generate', '--leaf-density', '9'], /--leaf-density must be a number from 0.5 to 2.5/],
+  ]) {
+    const run = spawnSync(process.execPath, [cli, ...args], { encoding: 'utf8' });
+    assert.equal(run.status, 1, args.join(' '));
+    assert.match(run.stderr, message);
+  }
 });
 
 test('Remix presets keep nearly all leaf sites and build midrib crease templates', () => {

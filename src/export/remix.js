@@ -1,18 +1,19 @@
 /**
  * TreeSong RTX Remix exporter.
- * Writes a path-tracing-ready asset (.usda) that uses AperturePBR_Opacity materials and the
- * DDS textures described in docs/remix-export-contract.md, plus an optional mod.usda that
+ * Writes a path-tracing-ready binary asset (.usdc) that uses AperturePBR_Opacity materials and the
+ * DDS textures described in docs/remix-export-contract.md, plus an optional text mod.usda that
  * replaces one captured game mesh with the tree.
  */
 import { SPECIES, BarkPreset } from '../core/species.js';
 import { BARK_CATALOG, FOLIAGE_CATALOG } from '../core/texture-catalog.js';
 import { LOD_PRESETS } from '../core/tree.js';
 import { foliageNormalsForPathTracing } from './usd.js';
+import { writeUsdc } from './usdc.js';
 
 /** Units offered for the Remix export, as meters per unit. */
 export const REMIX_UNITS = Object.freeze({ m: 1, cm: 0.01, in: 0.0254 });
 /** Remix quality names mapped to LOD preset keys. */
-export const REMIX_QUALITY = Object.freeze({ hero: 'remix', lite: 'remixLite' });
+export const REMIX_QUALITY = Object.freeze({ ultra: 'ultra', high: 'high', hero: 'remix', lite: 'remixLite' });
 
 /** Tile inset of the leaf atlas, relative to one tile. */
 const ATLAS_PAD = 8 / 1024;
@@ -25,12 +26,11 @@ const WRAP_REPEAT = 1;
 
 
 const fmtNum = (n) => Number(n.toPrecision(7)).toString();
-const fmtTuple = (...vals) => `(${vals.map(fmtNum).join(', ')})`;
 
 /**
- * Map a leaf UV (u, v in [0, 1], v up) into atlas tile `tile` as USD st.
+ * Map a leaf UV (u, v in [0, 1], v up) into atlas tile `tile` and write its USD st at `out[offset]`.
  */
-export function leafAtlasSt(u, v, tile) {
+function writeLeafAtlasSt(out, offset, u, v, tile) {
   const t = Math.min(ATLAS_COLS * ATLAS_ROWS - 1, Math.max(0, Math.round(tile)));
   const col = t % ATLAS_COLS;
   const row = Math.floor(t / ATLAS_COLS);
@@ -38,7 +38,8 @@ export function leafAtlasSt(u, v, tile) {
   const vc = Math.min(1, Math.max(0, v));
   const uT = ATLAS_PAD + uc * (1 - 2 * ATLAS_PAD);
   const vT = ATLAS_PAD + vc * (1 - 2 * ATLAS_PAD);
-  return [(col + uT) / ATLAS_COLS, 1 - (row + 1 - vT) / ATLAS_ROWS];
+  out[offset] = (col + uT) / ATLAS_COLS;
+  out[offset + 1] = 1 - (row + 1 - vT) / ATLAS_ROWS;
 }
 
 /** Bounds of atlas tile `tile` in USD st, without the inset. */
@@ -101,179 +102,200 @@ export function remixTextureFiles(set) {
   return [...Object.values(set.bark), ...Object.values(set.leaf)].filter(Boolean);
 }
 
-/** Converts Y-up meter positions and directions into the export frame. */
-function makeFrame(upAxis, metersPerUnit) {
-  const scale = 1 / metersPerUnit;
-  if (upAxis === 'Z') {
-    // Rotation of +90 degrees about X: +Y becomes +Z.
-    return {
-      point: (x, y, z) => [x * scale, -z * scale, y * scale],
-      dir: (x, y, z) => [x, -z, y],
-    };
+/** Triangle corner indices as int32. A 32-bit index buffer is shared, not copied. */
+function triangleIndices(geometry) {
+  const { index } = geometry;
+  const count = index ? index.count : geometry.attributes.position.count;
+  if (count % 3) throw new Error('The Remix export needs triangle meshes.');
+  if (!index) {
+    const out = new Int32Array(count);
+    for (let i = 0; i < count; i++) out[i] = i;
+    return out;
   }
+  const { array } = index;
+  if (array instanceof Uint32Array) return new Int32Array(array.buffer, array.byteOffset, count);
+  return new Int32Array(array.subarray(0, count));
+}
+
+/** Positions in the export frame, and their bounds. Z-up rotates +90 degrees about X. */
+function framedPoints(position, { zUp, scale }) {
+  const { count } = position;
+  const points = new Float32Array(count * 3);
+  let minX = Infinity, minY = Infinity, minZ = Infinity;
+  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+  for (let i = 0; i < count; i++) {
+    const y0 = position.getY(i);
+    const z0 = position.getZ(i);
+    const x = position.getX(i) * scale;
+    const y = (zUp ? -z0 : y0) * scale;
+    const z = (zUp ? y0 : z0) * scale;
+    points[i * 3] = x;
+    points[i * 3 + 1] = y;
+    points[i * 3 + 2] = z;
+    if (x < minX) minX = x;
+    if (y < minY) minY = y;
+    if (z < minZ) minZ = z;
+    if (x > maxX) maxX = x;
+    if (y > maxY) maxY = y;
+    if (z > maxZ) maxZ = z;
+  }
+  const extent = count ? Float32Array.of(minX, minY, minZ, maxX, maxY, maxZ) : new Float32Array(6);
+  return { points, extent };
+}
+
+/** Unit normals in the export frame. */
+function framedNormals(normal, count, { zUp }) {
+  const out = new Float32Array(count * 3);
+  for (let i = 0; i < count; i++) {
+    const x = normal.getX(i);
+    const y0 = normal.getY(i);
+    const z0 = normal.getZ(i);
+    const y = zUp ? -z0 : y0;
+    const z = zUp ? y0 : z0;
+    const len = Math.hypot(x, y, z) || 1;
+    out[i * 3] = x / len;
+    out[i * 3 + 1] = y / len;
+    out[i * 3 + 2] = z / len;
+  }
+  return out;
+}
+
+function woodSt(geometry) {
+  const { position, uv } = geometry.attributes;
+  const st = new Float32Array(position.count * 2);
+  if (uv) {
+    for (let i = 0; i < position.count; i++) {
+      st[i * 2] = uv.getX(i);
+      st[i * 2 + 1] = uv.getY(i);
+    }
+  }
+  return st;
+}
+
+function foliageSt(geometry) {
+  const { position, uv, leafTile } = geometry.attributes;
+  const st = new Float32Array(position.count * 2);
+  for (let i = 0; i < position.count; i++) {
+    writeLeafAtlasSt(st, i * 2, uv ? uv.getX(i) : 0.5, uv ? uv.getY(i) : 0.5, leafTile ? leafTile.getX(i) : 0);
+  }
+  return st;
+}
+
+function meshPrim({ name, geometry, materialPath, doubleSided, frame, normals, st }) {
+  const indices = triangleIndices(geometry);
+  const { points, extent } = framedPoints(geometry.attributes.position, frame);
   return {
-    point: (x, y, z) => [x * scale, y * scale, z * scale],
-    dir: (x, y, z) => [x, y, z],
+    name,
+    typeName: 'Mesh',
+    apiSchemas: ['MaterialBindingAPI'],
+    properties: [
+      { name: 'doubleSided', typeName: 'bool', uniform: true, value: doubleSided },
+      { name: 'extent', typeName: 'float3[]', value: extent },
+      { name: 'material:binding', target: materialPath },
+      { name: 'orientation', typeName: 'token', uniform: true, value: 'rightHanded' },
+      { name: 'subdivisionScheme', typeName: 'token', uniform: true, value: 'none' },
+      { name: 'faceVertexCounts', typeName: 'int[]', value: new Int32Array(indices.length / 3).fill(3) },
+      { name: 'faceVertexIndices', typeName: 'int[]', value: indices },
+      { name: 'points', typeName: 'point3f[]', value: points },
+      { name: 'normals', typeName: 'normal3f[]', value: framedNormals(normals, points.length / 3, frame), interpolation: 'vertex' },
+      { name: 'primvars:st', typeName: 'texCoord2f[]', value: st, interpolation: 'vertex' },
+    ],
   };
 }
 
-function pushArray(parts, decl, count, itemFn, interpolation = null) {
-  parts.push(`        ${decl} = [`);
-  for (let start = 0; start < count; start += 1024) {
-    const end = Math.min(count, start + 1024);
-    const chunk = new Array(end - start);
-    for (let i = start; i < end; i++) chunk[i - start] = itemFn(i);
-    parts.push((start ? ',\n            ' : '') + chunk.join(', '));
-  }
-  parts.push(']' + (interpolation ? ` (\n            interpolation = "${interpolation}"\n        )` : '') + '\n');
-}
-
-function writeMesh(parts, { name, geometry, materialPath, doubleSided, frame, normals, stFn }) {
-  const pos = geometry.attributes.position;
-  const idx = geometry.index;
-  const corners = idx ? idx.count : pos.count;
-  const vertCount = pos.count;
-
-  const points = new Float64Array(vertCount * 3);
-  const min = [Infinity, Infinity, Infinity];
-  const max = [-Infinity, -Infinity, -Infinity];
-  for (let i = 0; i < vertCount; i++) {
-    const p = frame.point(pos.getX(i), pos.getY(i), pos.getZ(i));
-    for (let k = 0; k < 3; k++) {
-      points[i * 3 + k] = p[k];
-      if (p[k] < min[k]) min[k] = p[k];
-      if (p[k] > max[k]) max[k] = p[k];
-    }
-  }
-  if (!vertCount) {
-    min.fill(0);
-    max.fill(0);
-  }
-
-  parts.push(
-    `    def Mesh "${name}" (\n` +
-    `        prepend apiSchemas = ["MaterialBindingAPI"]\n` +
-    `    )\n` +
-    `    {\n` +
-    `        uniform bool doubleSided = ${doubleSided ? 'true' : 'false'}\n` +
-    `        float3[] extent = [${fmtTuple(...min)}, ${fmtTuple(...max)}]\n` +
-    `        rel material:binding = <${materialPath}>\n` +
-    `        uniform token orientation = "rightHanded"\n` +
-    `        uniform token subdivisionScheme = "none"\n`,
-  );
-  pushArray(parts, 'int[] faceVertexCounts', corners / 3, () => '3');
-  pushArray(parts, 'int[] faceVertexIndices', corners, i => (idx ? idx.getX(i) : i));
-  pushArray(parts, 'point3f[] points', vertCount, i => fmtTuple(points[i * 3], points[i * 3 + 1], points[i * 3 + 2]));
-  pushArray(parts, 'normal3f[] normals', vertCount, (i) => {
-    const d = frame.dir(normals.getX(i), normals.getY(i), normals.getZ(i));
-    const len = Math.hypot(d[0], d[1], d[2]) || 1;
-    return fmtTuple(d[0] / len, d[1] / len, d[2] / len);
-  }, 'vertex');
-  pushArray(parts, 'texCoord2f[] primvars:st', vertCount, i => fmtTuple(...stFn(i)), 'vertex');
-  parts.push(`    }\n\n`);
-}
-
-function writeMaterial(parts, { name, path, textures, leaf }) {
-  const tex = (input, file) => (file
-    ? [`                asset inputs:${input} = @./textures/${file}@ (`, `                    colorSpace = "auto"`, `                )`]
+function materialPrim({ name, textures, leaf }) {
+  const input = (inputName, typeName, value) => ({ name: `inputs:${inputName}`, typeName, value });
+  const tex = (inputName, file) => (file
+    ? [{ ...input(inputName, 'asset', `./textures/${file}`), colorSpace: 'auto' }]
     : []);
   const wrap = leaf ? WRAP_CLAMP : WRAP_REPEAT;
-  const lines = [
-    `        def Material "${name}"`,
-    `        {`,
-    `            token outputs:mdl:surface.connect = <${path}/Shader.outputs:out>`,
-    ``,
-    `            def Shader "Shader"`,
-    `            {`,
-    `                uniform token info:implementationSource = "sourceAsset"`,
-    `                uniform asset info:mdl:sourceAsset = @AperturePBR_Opacity.mdl@`,
-    `                uniform token info:mdl:sourceAsset:subIdentifier = "AperturePBR_Opacity"`,
-    ...tex('diffuse_texture', textures.albedo),
-    ...tex('normalmap_texture', textures.normal),
-    ...tex('reflectionroughness_texture', textures.roughness),
-  ];
-  if (leaf) {
-    // A measurement distance above zero makes the material thin-opaque (transmissive).
-    lines.push(
-      ...tex('subsurface_transmittance_texture', textures.transmittance),
-      `                float inputs:subsurface_measurement_distance = 0.01`,
-      `                color3f inputs:subsurface_single_scattering_albedo = (0.7, 0.8, 0.45)`,
-    );
-  }
-  lines.push(
-    `                float inputs:metallic_constant = 0`,
-    `                float inputs:opacity_constant = 1`,
-    `                bool inputs:use_legacy_alpha_state = 0`,
-    `                bool inputs:blend_enabled = 0`,
-    `                int inputs:wrap_mode_u = ${wrap}`,
-    `                int inputs:wrap_mode_v = ${wrap}`,
-    `                token outputs:out`,
-    `            }`,
-    `        }`,
-    ``,
-  );
-  parts.push(lines.join('\n') + '\n');
+  const shader = {
+    name: 'Shader',
+    typeName: 'Shader',
+    properties: [
+      { name: 'info:implementationSource', typeName: 'token', uniform: true, value: 'sourceAsset' },
+      { name: 'info:mdl:sourceAsset', typeName: 'asset', uniform: true, value: 'AperturePBR_Opacity.mdl' },
+      { name: 'info:mdl:sourceAsset:subIdentifier', typeName: 'token', uniform: true, value: 'AperturePBR_Opacity' },
+      ...tex('diffuse_texture', textures.albedo),
+      ...tex('normalmap_texture', textures.normal),
+      ...tex('reflectionroughness_texture', textures.roughness),
+      ...(leaf ? [
+        ...tex('subsurface_transmittance_texture', textures.transmittance),
+        // A measurement distance above zero makes the material thin-opaque (transmissive).
+        input('subsurface_measurement_distance', 'float', 0.01),
+        input('subsurface_single_scattering_albedo', 'color3f', [0.7, 0.8, 0.45]),
+      ] : []),
+      input('metallic_constant', 'float', 0),
+      input('opacity_constant', 'float', 1),
+      input('use_legacy_alpha_state', 'bool', false),
+      input('blend_enabled', 'bool', false),
+      input('wrap_mode_u', 'int', wrap),
+      input('wrap_mode_v', 'int', wrap),
+      { name: 'outputs:out', typeName: 'token' },
+    ],
+  };
+  return {
+    name,
+    typeName: 'Material',
+    properties: [
+      { name: 'outputs:mdl:surface', typeName: 'token', connect: `/TreeSongTree/Looks/${name}/Shader.outputs:out` },
+    ],
+    children: [shader],
+  };
 }
 
 /**
- * Serialize a tree as a Remix-ready asset (.usda text).
+ * Describe a tree as a Remix-ready layer, which `writeUsdc` serializes.
  * `geometries` is `{ wood, foliage }`; options: `upAxis` ('Y' | 'Z'), `metersPerUnit`, `textures`
  * (a `remixTextureSet` result; built from `tree.params` when omitted).
  */
-export function buildRemixAssetUsda(tree, geometries, opts = {}) {
+export function buildRemixAsset(tree, geometries, opts = {}) {
   const upAxis = opts.upAxis === 'Z' ? 'Z' : 'Y';
   const metersPerUnit = Number(opts.metersPerUnit) > 0 ? Number(opts.metersPerUnit) : 1;
   const textures = opts.textures ?? remixTextureSet(tree.params);
-  const frame = makeFrame(upAxis, metersPerUnit);
+  const frame = { zUp: upAxis === 'Z', scale: 1 / metersPerUnit };
   const { wood, foliage } = geometries;
-  const params = tree.params;
+  const { name, seed } = tree.params;
 
-  const parts = [
-    `#usda 1.0\n` +
-    `(\n` +
-    `    defaultPrim = "TreeSongTree"\n` +
-    `    doc = "TreeSong tree for RTX Remix (${params.name}, seed ${params.seed})"\n` +
-    `    metersPerUnit = ${fmtNum(metersPerUnit)}\n` +
-    `    upAxis = "${upAxis}"\n` +
-    `)\n\n` +
-    `def Xform "TreeSongTree" (\n` +
-    `    kind = "component"\n` +
-    `)\n` +
-    `{\n`,
-  ];
-
-  const woodUv = wood.attributes.uv;
-  writeMesh(parts, {
-    name: 'Wood',
-    geometry: wood,
-    materialPath: '/TreeSongTree/Looks/Bark',
-    doubleSided: false,
-    frame,
-    normals: wood.attributes.normal,
-    stFn: woodUv ? i => [woodUv.getX(i), woodUv.getY(i)] : () => [0, 0],
-  });
-
-  const leafUv = foliage.attributes.uv;
-  const leafTile = foliage.attributes.leafTile;
-  writeMesh(parts, {
-    name: 'Foliage',
-    geometry: foliage,
-    materialPath: '/TreeSongTree/Looks/Leaves',
-    doubleSided: true,
-    frame,
-    normals: foliageNormalsForPathTracing(foliage) ?? foliage.attributes.normal,
-    stFn: i => leafAtlasSt(
-      leafUv ? leafUv.getX(i) : 0.5,
-      leafUv ? leafUv.getY(i) : 0.5,
-      leafTile ? leafTile.getX(i) : 0,
-    ),
-  });
-
-  parts.push(`    def Scope "Looks"\n    {\n`);
-  writeMaterial(parts, { name: 'Bark', path: '/TreeSongTree/Looks/Bark', textures: textures.bark, leaf: false });
-  writeMaterial(parts, { name: 'Leaves', path: '/TreeSongTree/Looks/Leaves', textures: textures.leaf, leaf: true });
-  parts.push(`    }\n}\n`);
-  return parts.join('');
+  return {
+    defaultPrim: 'TreeSongTree',
+    doc: `TreeSong tree for RTX Remix (${name}, seed ${seed})`,
+    metersPerUnit,
+    upAxis,
+    prims: [{
+      name: 'TreeSongTree',
+      typeName: 'Xform',
+      kind: 'component',
+      children: [
+        meshPrim({
+          name: 'Wood',
+          geometry: wood,
+          materialPath: '/TreeSongTree/Looks/Bark',
+          doubleSided: false,
+          frame,
+          normals: wood.attributes.normal,
+          st: woodSt(wood),
+        }),
+        meshPrim({
+          name: 'Foliage',
+          geometry: foliage,
+          materialPath: '/TreeSongTree/Looks/Leaves',
+          doubleSided: true,
+          frame,
+          normals: foliageNormalsForPathTracing(foliage) ?? foliage.attributes.normal,
+          st: foliageSt(foliage),
+        }),
+        {
+          name: 'Looks',
+          typeName: 'Scope',
+          children: [
+            materialPrim({ name: 'Bark', textures: textures.bark, leaf: false }),
+            materialPrim({ name: 'Leaves', textures: textures.leaf, leaf: true }),
+          ],
+        },
+      ],
+    }],
+  };
 }
 
 /** Top-level mod.usda that replaces captured mesh `hash` with the asset. */
@@ -306,19 +328,41 @@ function isDds(bytes) {
   return bytes && bytes.length >= 4 && bytes[0] === 0x44 && bytes[1] === 0x44 && bytes[2] === 0x53 && bytes[3] === 0x20;
 }
 
+function remixPreset(quality) {
+  const key = Object.hasOwn(REMIX_QUALITY, quality) ? REMIX_QUALITY[quality] : quality;
+  if (!Object.hasOwn(LOD_PRESETS, key)) throw new Error(`Unknown Remix quality "${quality}".`);
+  return LOD_PRESETS[key];
+}
+
+/**
+ * Build and describe the asset. The geometry built here is unreachable once this returns,
+ * which keeps memory down while the file is written.
+ */
+function buildAssetLayer(tree, { preset, geometries, ...options }) {
+  const built = geometries ? null : tree.buildGeometries(preset);
+  try {
+    return { layer: buildRemixAsset(tree, geometries ?? built, options), stats: built?.stats ?? null };
+  } finally {
+    built?.wood.dispose();
+    built?.foliage.dispose();
+  }
+}
+
 /**
  * Build the zip entries of a Remix mod for `tree`.
  * Options:
  *  - `textures`: a texture provider whose `get(fileName)` resolves to DDS bytes (see
  *    `createRemixTextureProvider` in remix-textures.js); required.
  *  - `onTextureProgress({ file, index, total, cached })`: called before each texture is fetched.
- *  - `quality` ('hero' | 'lite') or `preset` (an LOD_PRESETS entry), or prebuilt `geometries`.
+ *  - `quality` (a REMIX_QUALITY or LOD_PRESETS key, default 'hero'), or `preset` (an LOD_PRESETS
+ *    entry), or prebuilt `geometries`.
  *  - `upAxis` ('Y' | 'Z'), `metersPerUnit` (1, 0.01, 0.0254, ...), `assetName`, `anchorHash`.
  * Returns `{ entries, warnings, assetPath, modIncluded, stats }`.
  */
 export async function buildRemixMod(tree, opts = {}) {
   const provider = opts.textures;
   if (typeof provider?.get !== 'function') throw new Error('buildRemixMod needs a texture provider.');
+  const preset = opts.geometries ? null : (opts.preset ?? remixPreset(opts.quality ?? 'hero'));
   const warnings = [];
   const textures = remixTextureSet(tree.params);
   warnings.push(...textures.warnings);
@@ -339,27 +383,13 @@ export async function buildRemixMod(tree, opts = {}) {
     loaded.push(bytes);
   }
 
-  const presetKey = REMIX_QUALITY[opts.quality] ?? (LOD_PRESETS[opts.quality] ? opts.quality : 'remix');
-  const ownGeometries = !opts.geometries;
-  const built = ownGeometries ? tree.buildGeometries(opts.preset ?? LOD_PRESETS[presetKey]) : null;
-  const geometries = opts.geometries ?? { wood: built.wood, foliage: built.foliage };
-
   const upAxis = opts.upAxis === 'Z' ? 'Z' : 'Y';
   const metersPerUnit = Number(opts.metersPerUnit) > 0 ? Number(opts.metersPerUnit) : 1;
   const assetName = String(opts.assetName ?? `${tree.params.id}_s${tree.params.seed}`).replace(/[^A-Za-z0-9_.-]+/g, '_');
-  const assetPath = `assets/${assetName}.usda`;
+  const assetPath = `assets/${assetName}.usdc`;
 
-  let usda;
-  try {
-    usda = buildRemixAssetUsda(tree, geometries, { upAxis, metersPerUnit, textures });
-  } finally {
-    if (ownGeometries) {
-      geometries.wood.dispose();
-      geometries.foliage.dispose();
-    }
-  }
-
-  const entries = [{ name: assetPath, data: usda }];
+  const { layer, stats } = buildAssetLayer(tree, { preset, geometries: opts.geometries, upAxis, metersPerUnit, textures });
+  const entries = [{ name: assetPath, data: writeUsdc(layer) }];
   files.forEach((file, i) => entries.push({ name: `assets/textures/${file}`, data: loaded[i] }));
 
   let modIncluded = false;
@@ -374,5 +404,5 @@ export async function buildRemixMod(tree, opts = {}) {
     }
   }
 
-  return { entries, warnings, assetPath, modIncluded, stats: built?.stats ?? null };
+  return { entries, warnings, assetPath, modIncluded, stats };
 }

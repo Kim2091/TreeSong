@@ -82,8 +82,9 @@ function cutBarkChip(buffers, corners, u, v, width, height, depth, chip) {
 /**
  * Curvature-adaptive ring simplification (Ramer-Douglas-Peucker style)
  * while protecting trunk rings, surface roots, major junctions, and emergence collars.
+ * Weeping whips use `weepingTolerance` when it is given.
  */
-function selectRings(chain, tolerance, minStride = 1) {
+function selectRings(chain, tolerance, minStride = 1, weepingTolerance = Math.max(tolerance, 0.088)) {
   const secs = chain.sections;
   if (secs.length < 3 || (tolerance <= 0 && minStride <= 1)) return secs;
   // Never decimate trunk bole (preserves concave root flare, burls, wounds, junction swells).
@@ -109,7 +110,7 @@ function selectRings(chain, tolerance, minStride = 1) {
   }
 
   const ids = [...pinned].sort((a, b) => a - b);
-  const effTol = chain.isWeeping ? Math.max(tolerance, 0.088) : tolerance * (chain.order >= 2 ? 1.45 : 1.0);
+  const effTol = chain.isWeeping ? weepingTolerance : tolerance * (chain.order >= 2 ? 1.45 : 1.0);
   const tolSq = effTol * effTol;
   const maxRings = minStride > 1 ? Math.max(ids.length, Math.ceil(last / minStride) + 1) : secs.length;
   const pt = new THREE.Vector3();
@@ -245,6 +246,9 @@ export function buildWoodGeometry(skeleton, detail = {}) {
   const segmentScale = detail.segmentScale ?? 1.0;
   const minStride = detail.ringStride ?? 1;
   const dropTinyTwigs = detail.dropTinyTwigs ?? false;
+  const capTips = detail.capTips ?? false;
+  // A refined trunk has no beads at its joints, so continuation tubes start deeper inside it.
+  const handoverRadius = (detail.sdfVoxelScale ?? 1) < 1 ? 0.92 : 0.96;
 
   const barkShading = THREE.MathUtils.clamp(bark.weathering ?? 0.75, 0, 1);
   const barkDamage = THREE.MathUtils.clamp(bark.damage ?? 0.35, 0, 1);
@@ -290,7 +294,7 @@ export function buildWoodGeometry(skeleton, detail = {}) {
       isSdfContinuation = true;
       const startSec = Math.max(0, coveredEnd - 1);
       const subSecs = chain.sections.slice(startSec).map((s, idx) => (
-        idx === 0 ? { ...s, radius: s.radius * 0.96 } : s
+        idx === 0 ? { ...s, radius: s.radius * handoverRadius } : s
       ));
       if (subSecs.length < 2) continue;
       const baseDist = subSecs[0].distance;
@@ -309,7 +313,7 @@ export function buildWoodGeometry(skeleton, detail = {}) {
       };
     }
 
-    const sampled = selectRings(chainToMesh, tolerance, minStride);
+    const sampled = selectRings(chainToMesh, tolerance, minStride, detail.weepingTolerance);
     if (sampled.length < 2) continue;
     const segments = segmentCountForChain(chainToMesh, segmentScale);
     const frames = computeBishopFrames(sampled);
@@ -549,6 +553,7 @@ export function buildWoodGeometry(skeleton, detail = {}) {
           // Buttress roots flatten slightly against the soil plane.
           vertex.y = sec.pos.y + (vertex.y - sec.pos.y) * 0.72;
         }
+        if (k === 0 && isSdfContinuation) sdf.tuckInside?.(vertex, sec.pos);
 
         // Analytical surface normal incorporating taper, root flutes, burls, wounds, and junction swells.
         const burlB = (activeBurls.length || fluteStrength > 0) ? evalBurl(tBefore, angle).bump : 0;
@@ -686,7 +691,7 @@ export function buildWoodGeometry(skeleton, detail = {}) {
 
     for (let i = 0; i < sampled.length - 1; i++) {
       const chipOnSpan = cut && sampled[i].distance <= chipHeight && chipHeight < sampled[i + 1].distance;
-      const tipCone = !chipOnSpan && !chain.isSnag && i === sampled.length - 2 && sampled[i + 1].radius <= 0.0055;
+      const tipCone = !capTips && !chipOnSpan && !chain.isSnag && i === sampled.length - 2 && sampled[i + 1].radius <= 0.0055;
       for (let j = 0; j < segments; j++) {
         const v1 = indexOffset + i * N + j;
         const v2 = indexOffset + i * N + j + 1;
@@ -708,6 +713,19 @@ export function buildWoodGeometry(skeleton, detail = {}) {
           buffers.indices.push(v1, v2, v3, v2, v4, v3);
         }
       }
+    }
+
+    // Closed pointed bud on every live tip (outward CCW along +tangent).
+    if (capTips && !chain.isSnag) {
+      const ringStart = indexOffset + (sampled.length - 1) * N;
+      const budIdx = buffers.verts.length / 3;
+      const end = sampled[sampled.length - 1];
+      const axis = frames[frames.length - 1].t;
+      buffers.verts.push(end.pos.x + axis.x * end.radius, end.pos.y + axis.y * end.radius, end.pos.z + axis.z * end.radius);
+      buffers.normals.push(axis.x, axis.y, axis.z);
+      buffers.uvs.push(0.5 * wrapsX, (end.distance + end.radius) / tileH + features.barkOffset);
+      buffers.colors.push(...buffers.colors.slice(3 * ringStart, 3 * ringStart + 3));
+      for (let j = 0; j < segments; j++) buffers.indices.push(budIdx, ringStart + j, ringStart + j + 1);
     }
 
     // Closed snapped pale-wood end cap on dead lower snags (outward CCW along +tangent).

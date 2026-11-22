@@ -887,6 +887,8 @@ export function generateTreeSkeleton(params) {
   // =========================================================================
   const leafRng = rng.fork(1237);
   const f = params.foliage;
+  // Density only scales the leaf nodes per shoot, and the branches are complete before this stage.
+  const leafDensity = Number.isFinite(f.density) ? THREE.MathUtils.clamp(f.density, 0.5, 2.5) : 1;
   const leafSites = [];
 
   // Precompute crown center & max radius for accurate 3D canopy AO depth!
@@ -941,7 +943,8 @@ export function generateTreeSkeleton(params) {
       : f.phyllotaxis === 'cluster' ? 4
       : f.phyllotaxis === 'umbel' ? 3
       : 2;
-    const nodeSteps = Math.max(3, Math.ceil(sitesCount / perNode));
+    const baseNodeSteps = Math.max(3, Math.ceil(sitesCount / perNode));
+    const nodeSteps = Math.max(1, Math.round(baseNodeSteps * leafDensity));
 
     for (let s = 0; s < nodeSteps; s++) {
       // Gently cluster leaves toward outer tips so pads read dense & layered.

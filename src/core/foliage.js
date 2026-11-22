@@ -4,10 +4,36 @@
  * - Real 3D V-cupped midribs, rounded obcordate heart-notched 5-petal sakura flowers,
  *   5-lobed palmate Maple & Sycamore, bilobed cleft Ginkgo fans, pinnate Ash fronds
  * - Deterministic leaf wear/damage (insect bites, curls, creases, torn tips)
+ * - High and ultra tiers with botanical margins, curved blades and petioles (leaf-highpoly.js)
  * - 5-view outer-crown-priority LOD site selection + canopy AO + linear-space autumnMix
  */
 import * as THREE from 'three';
 import { LeafShape } from './species.js';
+import { buildHighPolyLeaf } from './leaf-highpoly.js';
+
+/**
+ * Every leaf tier:
+ * - `inner`: the template tier for sites deep in the crown.
+ * - `creasable`: whether the midrib crease option applies.
+ * - `highPoly`: whether the template comes from leaf-highpoly.js.
+ */
+const TIER_INFO = Object.freeze({
+  ultra: { inner: 'high', creasable: false, highPoly: true },
+  high: { inner: 'high', creasable: false, highPoly: true },
+  hero: { inner: 'mid', creasable: true, highPoly: false },
+  mid: { inner: 'mid', creasable: false, highPoly: false },
+  far: { inner: 'far', creasable: false, highPoly: false },
+});
+
+function leafTierInfo(tier) {
+  if (!Object.hasOwn(TIER_INFO, tier)) throw new Error(`Unknown leaf tier: ${tier}`);
+  return TIER_INFO[tier];
+}
+
+/** Template tier for the inner-crown sites of a tree built at `tier`. */
+export function innerLeafTier(tier) {
+  return leafTierInfo(tier).inner;
+}
 
 // Botanical half-width profiles: [axial distance y in (0,1), half-width]
 const PROFILES = {
@@ -187,7 +213,7 @@ function creasedLeafTriangles(stations) {
 }
 
 function makeContourTemplate(stationsByTier, tier, baseHex, variant, damagePattern, opts = {}) {
-  const stations = stationsByTier[tier] ?? stationsByTier.hero;
+  const stations = stationsByTier[tier];
   const maxW = opts.maxW ?? 0.49;
   const uvSpan = opts.uvSpan ?? 0.96;
   const arch = opts.arch ?? 0.042;
@@ -321,7 +347,12 @@ function finalizeTemplate(positions, colors, uvs, indices) {
 }
 
 function buildTemplate(shape, tier, baseHex, variant, damagePattern, creaseOpt = false) {
-  const crease = creaseOpt && tier === 'hero';
+  const { creasable, highPoly } = leafTierInfo(tier);
+  if (highPoly) {
+    const { positions, colors, uvs, indices, bladeIndexCount } = buildHighPolyLeaf(shape, tier, baseHex, variant, damagePattern);
+    return { ...finalizeTemplate(positions, colors, uvs, indices), bladeIndexCount };
+  }
+  const crease = creaseOpt && creasable;
   if (shape === LeafShape.Oak) {
     return makeContourTemplate(OAK_OUTLINE, tier, baseHex, variant, damagePattern, {
       maxW: 0.28, uvSpan: 0.96, arch: 0.075, droop: 0.050, cup: 0.036, crease,
@@ -513,7 +544,10 @@ function buildTemplate(shape, tier, baseHex, variant, damagePattern, creaseOpt =
 const templateCache = new Map();
 
 export function getLeafTemplates(shape, tier, baseHex, damagePattern = -1, crease = false) {
-  const key = `${shape}/${tier}/${baseHex}/${damagePattern}/${crease ? 'c' : ''}`;
+  const { creasable, highPoly } = leafTierInfo(tier);
+  // Of the high-poly templates only the blossom uses the base color.
+  const colorKey = highPoly && shape !== LeafShape.CherryBlossom ? '' : baseHex;
+  const key = `${shape}/${tier}/${colorKey}/${damagePattern}/${crease && creasable ? 'c' : ''}`;
   if (!templateCache.has(key)) {
     templateCache.set(key, [-1, -0.5, 0, 0.5, 1].map(v => buildTemplate(shape, tier, baseHex, v, damagePattern, crease)));
   }
@@ -530,9 +564,19 @@ export function hasMidrib(shape) {
 }
 
 /** Weight of the crown-clump normal blended into each leaf's own normal, per tier. */
-export const CANOPY_NORMAL_BLEND = { hero: 0.45, mid: 0.6, far: 0.8 };
+export const CANOPY_NORMAL_BLEND = { ultra: 0.18, high: 0.25, hero: 0.45, mid: 0.6, far: 0.8 };
 /** Lower blend for path-traced export, where bent shading normals lose energy. */
 export const PATH_TRACED_NORMAL_BLEND = 0.3;
+// The high-poly tiers model the blade curvature, so they need little of the crown-clump normal.
+const PATH_TRACED_BLEND_BY_TIER = {
+  ultra: 0.1,
+  high: 0.1,
+  hero: PATH_TRACED_NORMAL_BLEND,
+  mid: PATH_TRACED_NORMAL_BLEND,
+  far: PATH_TRACED_NORMAL_BLEND,
+};
+// Ultra leaves this deep in the crown are mostly hidden, so they use the high template.
+const ULTRA_INNER_DEPTH = 0.625;
 
 /**
  * 5-view outer-crown-priority site selector (front, side, 2 diagonals, top-down)
@@ -648,11 +692,13 @@ export function selectLeafSites(sites, targetCount, keepGroups = false) {
 }
 
 /**
- * Decide whether a leaf site lies deep enough inside the shaded interior crown
- * to use the leaner smooth mid-tier template while scaled larger to fill canopy volume.
+ * Decide whether a leaf site lies deep enough inside the shaded interior crown to use the
+ * tier's leaner inner template (hero uses mid, ultra uses high). Other tiers use one template.
  */
 export function isInnerVolumeSite(site, tier) {
-  return tier === 'hero' && (site.isInnerCrown || (site.canopyDepth >= 0.42 && site.heightFrac >= 0.16));
+  if (innerLeafTier(tier) === tier) return false;
+  if (tier === 'ultra') return site.canopyDepth >= ULTRA_INNER_DEPTH;
+  return site.isInnerCrown || (site.canopyDepth >= 0.42 && site.heightFrac >= 0.16);
 }
 
 /**
@@ -666,21 +712,22 @@ export function buildFoliageGeometry(skeleton, detail = {}) {
   const leafScale = detail.leafScale ?? 1.0;
   const maxSites = detail.maxLeafSites ?? leafSites.length;
   const keepGroups = f.phyllotaxis === 'opposite' || f.phyllotaxis === 'cluster';
-  const crease = Boolean(detail.midribCrease ?? f.midribCrease) && tier === 'hero';
+  const { inner: innerTier, creasable } = leafTierInfo(tier);
+  const crease = Boolean(detail.midribCrease ?? f.midribCrease) && creasable;
 
   const selected = maxSites < leafSites.length
     ? selectLeafSites(leafSites, maxSites, keepGroups)
     : leafSites;
 
   const outerOriginals = getLeafTemplates(f.shape, tier, f.baseHex, -1, crease);
-  const innerOriginals = tier === 'hero' ? getLeafTemplates(f.shape, 'mid', f.baseHex, -1) : outerOriginals;
+  const innerOriginals = innerTier !== tier ? getLeafTemplates(f.shape, innerTier, f.baseHex, -1) : outerOriginals;
   const outerVerts = outerOriginals[0].positions.length / 3;
   const outerIdx = outerOriginals[0].indices.length;
   const innerVerts = innerOriginals[0].positions.length / 3;
   const innerIdx = innerOriginals[0].indices.length;
   const count = leafScale > 0 ? selected.length : 0;
 
-  // Exact mixed-tier allocation (hero outer shell + smooth mid enlarged inner crown volume!)
+  // Exact mixed-tier allocation. Worn templates have the same size as whole ones.
   let totalVerts = 0;
   let totalIdx = 0;
   const siteIsInner = new Uint8Array(count);
@@ -724,7 +771,7 @@ export function buildFoliageGeometry(skeleton, detail = {}) {
     const id = site.index;
     const isInner = siteIsInner[k] === 1;
     const originals = isInner ? innerOriginals : outerOriginals;
-    const siteTier = isInner ? 'mid' : tier;
+    const siteTier = isInner ? innerTier : tier;
     const wornCache = isInner ? wornInnerCache : wornOuterCache;
     const phase = (id * 0.61803398875 + site.size) % 1;
     const pose = Math.floor(phase * originals.length);
@@ -862,5 +909,6 @@ export function buildFoliageGeometry(skeleton, detail = {}) {
   geom.userData.doubleSided = true;
   geom.userData.leafTier = tier;
   geom.userData.midribCrease = crease;
+  geom.userData.pathTracedNormalBlend = PATH_TRACED_BLEND_BY_TIER[tier];
   return geom;
 }

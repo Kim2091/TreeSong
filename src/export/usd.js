@@ -16,6 +16,32 @@ import { scaledLeafColors } from './leaf-albedo.js';
 const fmtNum = (n) => Number(n.toPrecision(6)).toString();
 const fmtTuple = (...vals) => `(${vals.map(fmtNum).join(', ')})`;
 
+/** Collects text as UTF-8, so a scene is never held in one string. */
+class Utf8Chunks {
+  constructor() {
+    this.encoder = new TextEncoder();
+    this.chunks = [];
+    this.byteLength = 0;
+  }
+
+  push(text) {
+    const bytes = this.encoder.encode(text);
+    this.chunks.push(bytes);
+    this.byteLength += bytes.length;
+  }
+
+  join() {
+    const out = new Uint8Array(this.byteLength);
+    let at = 0;
+    for (const chunk of this.chunks) {
+      out.set(chunk, at);
+      at += chunk.length;
+    }
+    this.chunks = [];
+    return out;
+  }
+}
+
 function pushChunkedArray(parts, decl, count, itemFn, interpolation = null) {
   parts.push(`      ${decl} = [`);
   for (let start = 0; start < count; start += 1024) {
@@ -30,18 +56,20 @@ function pushChunkedArray(parts, decl, count, itemFn, interpolation = null) {
 /**
  * Re-blend leaf normals for path tracing: shading normals bent far from the real
  * surface lose energy there, so the crown-clump normal gets a smaller weight.
+ * `geometry.userData.pathTracedNormalBlend` overrides the default weight.
  */
 export function foliageNormalsForPathTracing(geometry) {
   const local = geometry.attributes.leafLocalNormal;
   const canopy = geometry.attributes.leafCanopyNormal;
   if (!local || !canopy) return null;
+  const blend = geometry.userData.pathTracedNormalBlend ?? PATH_TRACED_NORMAL_BLEND;
   const out = new THREE.BufferAttribute(new Float32Array(local.count * 3), 3);
   const a = new THREE.Vector3();
   const b = new THREE.Vector3();
   for (let i = 0; i < local.count; i++) {
     a.fromBufferAttribute(local, i);
     b.fromBufferAttribute(canopy, i);
-    a.lerp(b, PATH_TRACED_NORMAL_BLEND).normalize();
+    a.lerp(b, blend).normalize();
     out.setXYZ(i, a.x, a.y, a.z);
   }
   return out;
@@ -285,7 +313,7 @@ function buildMaterialBlock(name, opts) {
 }
 
 /**
- * Serialize a TreeSongTree (or custom { wood, foliage } geometry pair) to a #usda 1.0 text string
+ * Serialize a TreeSongTree (or custom { wood, foliage } geometry pair) to UTF-8 #usda 1.0 bytes
  * with properly bound UsdPreviewSurface + MaterialX PBR textures and vertex-color tinting.
  */
 export function exportUSDA(tree, { texturePaths = {}, geometries = null, leafScale = null } = {}) {
@@ -297,7 +325,8 @@ export function exportUSDA(tree, { texturePaths = {}, geometries = null, leafSca
   const sssArr = sssCol ? [sssCol.r, sssCol.g, sssCol.b] : [0.62, 0.72, 0.30];
   const sssStrength = tree.foliageMaterial?.userData?.sssStrength ?? 0.65;
 
-  const parts = [
+  const parts = new Utf8Chunks();
+  parts.push(
     `#usda 1.0\n` +
     `(\n` +
     `  defaultPrim = "TreeSongTree"\n` +
@@ -311,7 +340,7 @@ export function exportUSDA(tree, { texturePaths = {}, geometries = null, leafSca
     `{\n` +
     `  def Scope "Geometry"\n` +
     `  {\n`,
-  ];
+  );
 
   writeMeshBlock(parts, 'Wood', woodGeom, tree.woodMaterial, '/TreeSongTree/Looks/BarkMaterial', false, Boolean(barkPaths.color));
   writeMeshBlock(parts, 'Foliage', folGeom, tree.foliageMaterial, '/TreeSongTree/Looks/FoliageMaterial', true, Boolean(leafPaths.color), leafScale);
@@ -344,5 +373,5 @@ export function exportUSDA(tree, { texturePaths = {}, geometries = null, leafSca
   }));
 
   parts.push(`  }\n}\n`);
-  return parts.join('');
+  return parts.join();
 }

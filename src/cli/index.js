@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /**
  * TreeSong Headless CLI
- * Generate, inspect, and batch-export botanical procedural trees to GLB & NVIDIA RTX Remix USD (.usda).
+ * Generate, inspect, and batch-export botanical procedural trees to GLB, generic USD (.usda) and
+ * RTX Remix mods (.usdc).
  *
  * Examples:
  *   node src/cli/index.js list
@@ -38,14 +39,15 @@ Options:
   --species <id>         Species id (e.g. white_oak, cherry_blossom, weeping_willow)
   --all                  Generate all 12 temperate deciduous species (for batch)
   --seed <number>        Random seed override
-  --lod <lod0|lod1|lod2> Single LOD preset (default: lod0)
+  --lod <name>           Single LOD preset (default: lod0): ${Object.keys(LOD_PRESETS).join(', ')}
   --lods <list>          Comma-separated LOD list for batch (default: lod0,lod1,lod2)
   --budget <number>      Explicit triangle budget override (e.g. 95000, 36000, 14000)
   --autumn <0..1>        Autumn foliage color blend (default: species default)
+  --leaf-density <0.5..2.5> Leaf density multiplier (default: species default)
   --bark-dir <path>      Optional custom PolyHaven / FreePBR bark folder for USD export
   --format <glb,usd,remix> Output format(s), comma-separated (default: glb,usd)
-                         remix writes <stem>_remix.zip, a Remix-ready asset with DDS textures
-  --remix-quality <hero|lite> Remix export quality (default: hero)
+                         remix writes <stem>_<preset>.zip, a .usdc asset with DDS textures
+  --remix-quality <${Object.keys(REMIX_QUALITY).join('|')}> Remix export quality (default: hero)
   --up-axis <Y|Z>        Remix export up axis (default: Y)
   --units <m|cm|in>      Remix export units (default: m)
   --anchor-hash <hex>    Remix mesh hash to replace; adds mod.usda to the zip
@@ -183,7 +185,9 @@ async function writeRemixZip(tree, outDir, remix) {
 
 function parseRemixOptions(opts) {
   const quality = String(opts['remix-quality'] ?? 'hero').toLowerCase();
-  if (!REMIX_QUALITY[quality]) throw new Error(`--remix-quality must be hero or lite, got "${quality}".`);
+  if (!Object.hasOwn(REMIX_QUALITY, quality)) {
+    throw new Error(`--remix-quality must be one of ${Object.keys(REMIX_QUALITY).join(', ')}, got "${quality}".`);
+  }
   const upAxis = String(opts['up-axis'] ?? 'Y').toUpperCase();
   if (upAxis !== 'Y' && upAxis !== 'Z') throw new Error(`--up-axis must be Y or Z, got "${upAxis}".`);
   const units = String(opts.units ?? 'm').toLowerCase();
@@ -193,13 +197,34 @@ function parseRemixOptions(opts) {
   return { quality, upAxis, units, anchorHash };
 }
 
-async function generateOne({ speciesId, seed, lod, budget, autumn, formats, outDir, copyTextures, barkDir, remix }) {
+function parseLods(flag, value) {
+  const lods = String(value).split(',').map(s => s.trim()).filter(Boolean);
+  const valid = Object.keys(LOD_PRESETS);
+  if (!lods.length || lods.some(lod => !valid.includes(lod))) {
+    throw new Error(`${flag} must be one of ${valid.join(', ')}, got "${value}".`);
+  }
+  return lods;
+}
+
+function parseLeafDensity(value) {
+  if (value === undefined) return undefined;
+  const density = value === true ? NaN : Number(value);
+  if (!(density >= 0.5 && density <= 2.5)) {
+    throw new Error(`--leaf-density must be a number from 0.5 to 2.5, got "${value}".`);
+  }
+  return density;
+}
+
+async function generateOne({ speciesId, seed, lod, budget, autumn, leafDensity, formats, outDir, copyTextures, barkDir, remix }) {
   if (!SPECIES[speciesId]) {
     throw new Error(`Unknown species "${speciesId}". Run "treesong list" to see valid ids.`);
   }
   const overrides = {};
   if (seed !== undefined) overrides.seed = Number(seed);
-  if (autumn !== undefined) overrides.foliage = { autumnMix: Math.max(0, Math.min(1, Number(autumn))) };
+  const foliage = {};
+  if (autumn !== undefined) foliage.autumnMix = Math.max(0, Math.min(1, Number(autumn)));
+  if (leafDensity !== undefined) foliage.density = leafDensity;
+  if (Object.keys(foliage).length) overrides.foliage = foliage;
 
   const tGrow0 = performance.now();
   const tree = new TreeSongTree(speciesId, overrides);
@@ -224,7 +249,7 @@ async function generateOne({ speciesId, seed, lod, budget, autumn, formats, outD
     return { stats: null, files: remixFiles };
   }
 
-  const preset = LOD_PRESETS[lod] ?? LOD_PRESETS.lod0;
+  const preset = LOD_PRESETS[lod];
   const detail = budget !== undefined
     ? { targetTris: Number(budget), leafTier: Number(budget) >= 70000 ? 'hero' : Number(budget) >= 28000 ? 'mid' : 'far' }
     : preset;
@@ -246,7 +271,7 @@ async function generateOne({ speciesId, seed, lod, budget, autumn, formats, outD
     const texturePaths = resolveUsdTextures(params, outDir, copyTextures, barkDir, leafScale, stem);
     const usda = exportUSDA(tree, { texturePaths, leafScale });
     const outPath = path.join(outDir, `${stem}.usda`);
-    fs.writeFileSync(outPath, usda, 'utf8');
+    fs.writeFileSync(outPath, usda);
     written.push(outPath);
   }
 
@@ -292,15 +317,19 @@ async function main() {
   const copyTextures = opts['no-copy-textures'] ? false : true;
   const barkDir = opts['bark-dir'] ? path.resolve(process.cwd(), opts['bark-dir']) : null;
   const remix = formats.includes('remix') ? parseRemixOptions(opts) : null;
+  const leafDensity = parseLeafDensity(opts['leaf-density']);
 
   if (cmd === 'generate') {
+    const lods = parseLods('--lod', opts.lod ?? 'lod0');
+    if (lods.length > 1) throw new Error(`--lod takes one preset, got "${opts.lod}". Use batch --lods for several.`);
     const speciesId = opts.species ?? 'white_oak';
     await generateOne({
       speciesId,
       seed: opts.seed,
-      lod: opts.lod ?? 'lod0',
+      lod: lods[0],
       budget: opts.budget,
       autumn: opts.autumn,
+      leafDensity,
       formats,
       outDir,
       copyTextures,
@@ -314,7 +343,7 @@ async function main() {
     const speciesIds = opts.all
       ? SPECIES_LIST.map(s => s.id)
       : String(opts.species ?? 'white_oak').split(',').map(s => s.trim()).filter(Boolean);
-    const lods = String(opts.lods ?? 'lod0,lod1,lod2').split(',').map(s => s.trim()).filter(Boolean);
+    const lods = parseLods('--lods', opts.lods ?? 'lod0,lod1,lod2');
     const t0 = performance.now();
     for (const sp of speciesIds) {
       for (const [lodIndex, lod] of lods.entries()) {
@@ -324,6 +353,7 @@ async function main() {
           lod,
           budget: opts.budget,
           autumn: opts.autumn,
+          leafDensity,
           formats,
           outDir,
           copyTextures,

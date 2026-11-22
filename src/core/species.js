@@ -809,6 +809,7 @@ export const SPECIES_LIST = Object.values(SPECIES);
 
 export function createTreeParams(speciesId = DEFAULT_SPECIES_ID, overrides = {}) {
   const base = structuredClone(SPECIES[speciesId] ?? SPECIES[DEFAULT_SPECIES_ID]);
+  base.foliage.density = 1; // Leaf-count multiplier, 0.5 to 2.5.
   return mergeDeep(base, overrides);
 }
 

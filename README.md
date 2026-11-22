@@ -10,7 +10,8 @@ A procedural tree generator for RTX Remix. It runs in the browser, with nothing 
 
 - 12 species: white oak, sugar maple, red maple (autumn), silver birch, American elm, American sycamore, wild cherry, cherry blossom, ginkgo, weeping willow, white ash and quaking aspen
 - Opaque leaf geometry, so there is no alpha testing to pay for when path tracing
-- Controls for seed, shape, autumn color, leaf wear and bark damage
+- High Poly and Ultra trees for close-ups, with modeled lobes, teeth, stalks and flower parts
+- Controls for seed, shape, leaf density, autumn color, leaf wear and bark damage
 - 21 bundled barks, and you can drop in your own for the preview, GLB and USD exports
 - RTX Remix, GLB and generic USD export
 
@@ -20,22 +21,33 @@ A procedural tree generator for RTX Remix. It runs in the browser, with nothing 
 2. In **RTX Remix Export**, choose the quality, up axis and units. They should match the game.
 3. Click **Export Remix Mod (.zip)**. The first export of a species takes a few seconds while the textures are built.
 4. Attach the tree to a game mesh (the anchor), in one of two ways:
-   - **Toolkit:** leave the hash empty. Unzip into your project, then add the `.usda` in `assets/` as a reference on the anchor mesh.
+   - **Toolkit:** leave the hash empty. Unzip into your project, then add the `.usdc` in `assets/` as a reference on the anchor mesh.
    - **Drop-in mod:** enter the anchor mesh's hash before exporting. Unzip into `rtx-remix/mods/<mod name>/`. The tree replaces that mesh.
 
 The export has AperturePBR materials, DDS textures, octahedral normal maps and leaves that transmit light.
 
-| Quality | Leaf geometry | Use for |
-|---|---|---|
-| Remix Hero | Folded at the midrib | Trees seen up close |
-| Remix Lite | Flat blades, simpler wood | Trees repeated many times |
+| Quality | Triangles per tree | Geometry | Use for |
+|---|---|---|---|
+| Ultra | 1.5M to 4M | Fine serration, smooth curves, the smoothest wood | A few showcase trees |
+| High Poly | 0.6M to 1.6M | Modeled lobes and teeth, curved blades, leaf stalks, round twigs | Trees the camera gets close to |
+| Hero (default) | 60k to 240k | Simple outlines, folded at the midrib | Most trees |
+| Lite | 50k to 200k | Simple outlines, simpler wood | Trees repeated many times |
+
+The triangle counts are for the 12 species at 100% leaf density. **Leaf Density** goes from 50% to 250% and leaves the branches as they are. Dense trees are capped at 3M triangles for High Poly and 6M for Ultra, and leaves are thinned to fit.
+
+High Poly and Ultra need more memory and VRAM, in the browser and in the game. In the browser they take a few seconds to build and show, and the largest exports can need several GB of RAM.
+
+### Replacing an exported tree
+
+Close the game and the Toolkit before you overwrite an exported `.usdc`. Windows doesn't allow overwriting it while either has it loaded.
 
 ### Limitations
 
 - Moss, lichen and wound colors are vertex colors, so they are not in the Remix export.
 - Barks you drop in are replaced by the species' default bark in the Remix export, with a warning.
 - Wind is only in the preview.
-- The Remix `.usda` is text and can be around 30 MB for a large tree.
+- The Remix `.usdc` can be about 250 MB at 6M triangles.
+- **Export USD** writes text. At Ultra it can reach 1 GB and freeze the page for up to a minute. GLB is smaller and faster.
 - **Export USD** and **USD 3-LODs** make generic USD for DCC tools. Remix can't use their materials.
 
 ## Development

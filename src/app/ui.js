@@ -1,10 +1,10 @@
 /**
  * TreeSong Studio Sidebar UI Builder
  * Zero external UI dependencies — clean collapsible dark sections, live numeric readouts,
- * LOD0/LOD1/LOD2 switcher, PolyHaven/FreePBR bark picker, and realism/weathering controls.
+ * LOD and high-poly switcher, PolyHaven/FreePBR bark picker, and realism/weathering controls.
  */
 import { SPECIES_LIST } from '../core/species.js';
-import { LOD_PRESETS, REALTIME_LOD_KEYS } from '../core/tree.js';
+import { LOD_PRESETS, REALTIME_LOD_KEYS, HIGH_POLY_LOD_KEYS } from '../core/tree.js';
 
 function el(tag, attrs = {}, children = []) {
   const node = document.createElement(tag);
@@ -66,11 +66,13 @@ export function buildSidebarUI(container, {
         onInput(num);
       },
     });
-    parent.appendChild(el('div', { class: 'field' }, [
+    const field = el('div', { class: 'field' }, [
       el('div', { class: 'field-row' }, [el('label', { text: label }), valSpan]),
       input,
-    ]));
+    ]);
+    parent.appendChild(field);
     refs[id] = {
+      field,
       set(v) {
         input.value = v;
         valSpan.textContent = format(Number(v));
@@ -133,11 +135,31 @@ export function buildSidebarUI(container, {
     el('label', { text: 'LOD Preset (100% Opaque 3D Geometry)' }),
     lodRow,
   ]));
+  const highPolyRow = el('div', { class: 'seg-group pair' }, HIGH_POLY_LOD_KEYS.map((key) => {
+    const btn = el('button', {
+      class: `seg-btn${state.lod === key ? ' active' : ''}`,
+      text: LOD_PRESETS[key].label,
+      onClick: () => {
+        remixQuality.value = key;
+        onLodSelect(key);
+      },
+    });
+    lodButtons[key] = btn;
+    return btn;
+  }));
+  secLod.appendChild(el('div', { class: 'field' }, [
+    el('label', { text: 'High-Poly Preset (Close-ups)' }),
+    highPolyRow,
+    el('span', { class: 'hint', text: '0.6M to 4M triangles at 100% density. Slower to build, export and preview.' }),
+  ]));
   refs.lod = {
     set(key) {
       for (const [k, btn] of Object.entries(lodButtons)) {
         btn.classList.toggle('active', k === key);
       }
+      // High-poly presets set their own budget, tier and midrib shape.
+      const display = HIGH_POLY_LOD_KEYS.includes(key) ? 'none' : '';
+      for (const id of ['budget', 'leafTier', 'midribCrease']) refs[id].field.style.display = display;
     },
   };
 
@@ -160,11 +182,12 @@ export function buildSidebarUI(container, {
     el('option', { value: 'far', text: 'Far (Lean Silhouette Clusters)' }),
   ]);
   tierSelect.value = state.leafTier;
-  secLod.appendChild(el('div', { class: 'field' }, [
+  const tierField = el('div', { class: 'field' }, [
     el('label', { text: 'Foliage Geometry Tier' }),
     tierSelect,
-  ]));
-  refs.leafTier = { set: v => { tierSelect.value = v; } };
+  ]);
+  secLod.appendChild(tierField);
+  refs.leafTier = { field: tierField, set: v => { tierSelect.value = v; } };
 
   const creaseSelect = el('select', {
     onChange: () => onParamChange('foliage.midribCrease', creaseSelect.value === 'on', false),
@@ -173,11 +196,12 @@ export function buildSidebarUI(container, {
     el('option', { value: 'on', text: 'On (hero leaves, more tris per leaf)' }),
   ]);
   creaseSelect.value = state.params.foliage.midribCrease ? 'on' : 'off';
-  secLod.appendChild(el('div', { class: 'field' }, [
+  const creaseField = el('div', { class: 'field' }, [
     el('label', { text: 'Midrib Crease Geometry' }),
     creaseSelect,
-  ]));
-  refs.midribCrease = { set: v => { creaseSelect.value = v ? 'on' : 'off'; } };
+  ]);
+  secLod.appendChild(creaseField);
+  refs.midribCrease = { field: creaseField, set: v => { creaseSelect.value = v ? 'on' : 'off'; } };
 
   // =========================================================================
   // 3. Architecture & Foliage
@@ -234,6 +258,19 @@ export function buildSidebarUI(container, {
     format: v => `${(v * 100).toFixed(1)} cm`,
     onInput: v => onParamChange('foliage.leafSize', v, false),
   });
+  addSlider(secArch, {
+    id: 'leafDensity',
+    label: 'Leaf Density',
+    min: 0.5,
+    max: 2.5,
+    step: 0.05,
+    value: state.params.foliage.density,
+    format: v => `${Math.round(v * 100)}%`,
+    onInput: v => onParamChange('foliage.density', v, true),
+  });
+  refs.leafDensity.field.appendChild(
+    el('span', { class: 'hint', text: 'Low triangle budgets thin the added leaves out again.' }),
+  );
   addSlider(secArch, {
     id: 'leafDamage',
     label: 'Leaf Wear & Bitten Edges',
@@ -358,8 +395,10 @@ export function buildSidebarUI(container, {
     return select;
   };
   const remixQuality = remixSelect('Quality', [
-    ['hero', `${LOD_PRESETS.remix.label} (${Math.round(LOD_PRESETS.remix.targetTris / 1000)}k tris)`],
-    ['lite', `${LOD_PRESETS.remixLite.label} (${Math.round(LOD_PRESETS.remixLite.targetTris / 1000)}k tris)`],
+    ['ultra', 'Ultra (1.5M to 4M tris)'],
+    ['high', 'High Poly (0.6M to 1.6M tris)'],
+    ['hero', 'Hero (60k to 240k tris)'],
+    ['lite', 'Lite (50k to 200k tris)'],
   ], 'hero');
   const remixUpAxis = remixSelect('Up Axis', [['Y', 'Y up'], ['Z', 'Z up']], 'Y');
   const remixUnits = remixSelect('Units', [['m', 'Meters'], ['cm', 'Centimeters'], ['in', 'Inches']], 'm');
@@ -430,6 +469,7 @@ export function buildSidebarUI(container, {
       refs.trunkRatio.set(s.params.trunkRatio);
       refs.autumnMix.set(s.params.foliage.autumnMix);
       refs.leafSize.set(s.params.foliage.leafSize);
+      refs.leafDensity.set(s.params.foliage.density);
       refs.leafDamage.set(s.params.foliage.damage);
       refs.midribCrease.set(Boolean(s.params.foliage.midribCrease));
       refs.barkPreset.set(s.params.bark.preset);

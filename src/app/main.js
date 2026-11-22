@@ -3,7 +3,7 @@
  */
 import * as THREE from 'three';
 import { DEFAULT_SPECIES_ID } from '../core/species.js';
-import { TreeSongTree, LOD_PRESETS, REALTIME_LOD_KEYS } from '../core/tree.js';
+import { TreeSongTree, LOD_PRESETS, REALTIME_LOD_KEYS, HIGH_POLY_LOD_KEYS } from '../core/tree.js';
 import { exportGLB } from '../export/glb.js';
 import { exportUSDA } from '../export/usd.js';
 import { buildRemixMod, REMIX_UNITS, REMIX_QUALITY } from '../export/remix.js';
@@ -55,6 +55,15 @@ function showToast(msg, ms = 2600) {
   toastTimer = setTimeout(() => node.classList.add('hidden'), ms);
 }
 
+function formatTris(n) {
+  return n >= 1e6 ? `${(n / 1e6).toFixed(2)}M` : `${(n / 1000).toFixed(1)}k`;
+}
+
+/** Lets the browser paint before a long synchronous build. */
+function nextPaint() {
+  return new Promise(resolve => setTimeout(resolve, 50));
+}
+
 function setNested(obj, path, value) {
   const parts = path.split('.');
   let cur = obj;
@@ -66,8 +75,8 @@ function updateHud(stats, growMs = 0) {
   const ws = stats.woodStats ?? {};
   hud.species.textContent = tree.params.name;
   hud.latin.textContent = tree.params.latin;
-  hud.tris.textContent = `${(stats.totalTris / 1000).toFixed(1)}k (${stats.totalVerts.toLocaleString()} v)`;
-  hud.split.textContent = `${(stats.woodTris / 1000).toFixed(1)}k / ${(stats.foliageTris / 1000).toFixed(1)}k`;
+  hud.tris.textContent = `${formatTris(stats.totalTris)} (${stats.totalVerts.toLocaleString()} v)`;
+  hud.split.textContent = `${formatTris(stats.woodTris)} / ${formatTris(stats.foliageTris)}`;
   hud.sites.textContent = `${stats.leafSites.toLocaleString()} / ${stats.totalSkeletonSites.toLocaleString()}`;
   hud.organic.textContent = `W:${ws.activeWounds ?? 0} C:${ws.activeChips ?? 0} B:${ws.burlCount ?? 0} S:${ws.snagCount ?? 0}`;
   hud.ms.textContent = `${(growMs + stats.buildMs).toFixed(0)} ms`;
@@ -89,15 +98,53 @@ function applySpeciesTextures() {
 
 let rebuildTimer = null;
 let pendingRegrow = false;
+let pendingFrame = false;
 
-function scheduleRebuild(regrow = false, frameCamera = false) {
-  pendingRegrow = pendingRegrow || regrow;
+const isHighPoly = () => HIGH_POLY_LOD_KEYS.includes(state.lod);
+
+function flushRebuild() {
+  if (rebuildTimer === null) return;
   clearTimeout(rebuildTimer);
-  rebuildTimer = setTimeout(() => {
-    const doRegrow = pendingRegrow;
-    pendingRegrow = false;
-    runRebuild(doRegrow, frameCamera);
-  }, regrow ? 40 : 18);
+  rebuildTimer = null;
+  const regrow = pendingRegrow;
+  const frame = pendingFrame;
+  pendingRegrow = false;
+  pendingFrame = false;
+  try {
+    const stats = runRebuild(regrow, frame);
+    if (isHighPoly()) showToast(`${LOD_PRESETS[state.lod].label}: ${formatTris(stats.totalTris)} triangles`);
+  } catch (err) {
+    showToast(`Build failed: ${err.message}`, 9000);
+  }
+}
+
+function requestRebuild(regrow, frameCamera, delay) {
+  pendingRegrow = pendingRegrow || regrow;
+  pendingFrame = pendingFrame || frameCamera;
+  clearTimeout(rebuildTimer);
+  if (isHighPoly()) showToast(`Building ${LOD_PRESETS[state.lod].label} tree...`, 60000);
+  rebuildTimer = setTimeout(flushRebuild, delay);
+}
+
+/** Rebuilds after a control settles. High-poly builds take seconds, so they wait for a pause. */
+function scheduleRebuild(regrow = false, frameCamera = false) {
+  requestRebuild(regrow, frameCamera, isHighPoly() ? 350 : regrow ? 40 : 18);
+}
+
+function rebuildNow(regrow = false, frameCamera = false) {
+  requestRebuild(regrow, frameCamera, 50);
+  if (!isHighPoly()) flushRebuild();
+}
+
+/** Shows an export's progress, then finishes any pending rebuild so the export matches the controls. */
+async function beginExport(message) {
+  showToast(message, 60000);
+  await nextPaint();
+  if (rebuildTimer !== null) {
+    flushRebuild();
+    showToast(message, 60000);
+    await nextPaint();
+  }
 }
 
 function runRebuild(regrow = false, frameCamera = false) {
@@ -117,6 +164,7 @@ function runRebuild(regrow = false, frameCamera = false) {
   tree.foliageMaterial.wireframe = state.wireframe;
   updateHud(stats, growMs);
   if (frameCamera) studio.focusPreset('full', tree);
+  return stats;
 }
 
 const ui = buildSidebarUI(document.getElementById('controls'), {
@@ -127,7 +175,7 @@ const ui = buildSidebarUI(document.getElementById('controls'), {
     tree.setSpecies(speciesId);
     state.params = tree.params;
     ui.syncFromState(state);
-    runRebuild(true, true);
+    rebuildNow(true, true);
     await applySpeciesTextures();
   },
   onSeedChange: (seed) => {
@@ -139,7 +187,7 @@ const ui = buildSidebarUI(document.getElementById('controls'), {
     state.targetTris = LOD_PRESETS[lodKey].targetTris;
     state.leafTier = LOD_PRESETS[lodKey].leafTier;
     ui.syncFromState(state);
-    runRebuild(false, false);
+    rebuildNow(false, false);
   },
   onBudgetChange: (targetTris, leafTier) => {
     state.lod = null;
@@ -252,9 +300,7 @@ let remixTextures = null;
 async function exportRemixMod({ quality, upAxis, units, anchorHash }) {
   try {
     const presetKey = REMIX_QUALITY[quality] ?? 'remix';
-    showToast(`Building ${LOD_PRESETS[presetKey].label} Remix mod...`, 8000);
-    // Let the toast paint before the heavy synchronous build.
-    await new Promise(resolve => setTimeout(resolve, 30));
+    await beginExport(`Building ${LOD_PRESETS[presetKey].label} Remix mod...`);
     remixTextures ??= createBrowserRemixTextureProvider();
     const stem = `${tree.params.id}_s${tree.params.seed}_${presetKey}`;
     const result = await buildRemixMod(tree, {
@@ -270,7 +316,7 @@ async function exportRemixMod({ quality, upAxis, units, anchorHash }) {
     });
     const zipBytes = createZip(result.entries);
     downloadBlob(new Blob([zipBytes], { type: 'application/zip' }), `${stem}.zip`);
-    const tris = result.stats ? ` (${(result.stats.totalTris / 1000).toFixed(0)}k tris)` : '';
+    const tris = result.stats ? ` (${formatTris(result.stats.totalTris)} tris)` : '';
     const what = result.modIncluded ? 'mod.usda + asset' : 'asset only';
     const warn = result.warnings.length ? ` Note: ${result.warnings.join(' ')}` : '';
     showToast(`Exported ${stem}.zip, ${what}${tris}.${warn}`, result.warnings.length ? 9000 : 4000);
@@ -289,11 +335,10 @@ function downloadBlob(blob, filename) {
 }
 
 document.getElementById('btn-export-glb').addEventListener('click', async () => {
-  const prevVis = tree.foliageMesh.visible;
-  tree.foliageMesh.visible = true;
   try {
-    showToast('Exporting GLB with embedded PBR textures...');
+    await beginExport('Exporting GLB with embedded PBR textures...');
     await texturesReady;
+    tree.foliageMesh.visible = true;
     const leafScale = leafColorScale([tree.foliageMesh.geometry]);
     const { glbTextures } = await textures.collectExportTextures(tree.params, leafScale);
     const buf = await exportGLB(tree, { binary: true, textures: glbTextures, leafScale });
@@ -303,21 +348,23 @@ document.getElementById('btn-export-glb').addEventListener('click', async () => 
   } catch (err) {
     showToast(`GLB export failed: ${err.message}`);
   } finally {
-    tree.foliageMesh.visible = prevVis;
+    tree.foliageMesh.visible = !state.bareWood;
   }
 });
 
 document.getElementById('btn-export-usd').addEventListener('click', async () => {
   try {
-    showToast('Packaging USD + bound PBR textures (.zip)...');
+    await beginExport(isHighPoly()
+      ? 'Packaging text USD. At this triangle count the page can freeze for up to a minute...'
+      : 'Packaging USD + bound PBR textures (.zip)...');
     await texturesReady;
     const tag = state.lod ? state.lod.toUpperCase() : `${Math.round(state.targetTris / 1000)}k`;
     const stem = `${tree.params.id}_s${tree.params.seed}_${tag}`;
     const leafScale = leafColorScale([tree.foliageMesh.geometry]);
     const { zipEntries, usdPaths } = await textures.collectExportTextures(tree.params, leafScale);
-    const usdText = exportUSDA(tree, { texturePaths: usdPaths, leafScale });
+    const usdBytes = exportUSDA(tree, { texturePaths: usdPaths, leafScale });
     const zipBytes = createZip([
-      { name: `${stem}.usd`, data: usdText },
+      { name: `${stem}.usd`, data: usdBytes },
       ...zipEntries,
     ]);
     downloadBlob(new Blob([zipBytes], { type: 'application/zip' }), `${stem}_usd.zip`);
@@ -329,7 +376,7 @@ document.getElementById('btn-export-usd').addEventListener('click', async () => 
 
 document.getElementById('btn-export-usd-lods').addEventListener('click', async () => {
   try {
-    showToast('Packaging LOD0 + LOD1 + LOD2 USD + textures (.zip)...');
+    await beginExport('Packaging LOD0 + LOD1 + LOD2 USD + textures (.zip)...');
     await texturesReady;
     const stem = `${tree.params.id}_s${tree.params.seed}`;
     // All LODs share one albedo texture, so they share one scale.
@@ -338,10 +385,10 @@ document.getElementById('btn-export-usd-lods').addEventListener('click', async (
     const { zipEntries, usdPaths } = await textures.collectExportTextures(tree.params, leafScale);
     const entries = [];
     for (const { key, wood, foliage } of lods) {
-      const usdText = exportUSDA(tree, { texturePaths: usdPaths, geometries: { wood, foliage }, leafScale });
+      const usdBytes = exportUSDA(tree, { texturePaths: usdPaths, geometries: { wood, foliage }, leafScale });
       wood.dispose();
       foliage.dispose();
-      entries.push({ name: `${stem}_${key.toUpperCase()}.usd`, data: usdText });
+      entries.push({ name: `${stem}_${key.toUpperCase()}.usd`, data: usdBytes });
     }
     entries.push(...zipEntries);
     const zipBytes = createZip(entries);
@@ -354,7 +401,7 @@ document.getElementById('btn-export-usd-lods').addEventListener('click', async (
 
 document.getElementById('btn-export-lods').addEventListener('click', async () => {
   try {
-    showToast('Building textured LOD0 + LOD1 + LOD2 GLB...');
+    await beginExport('Building textured LOD0 + LOD1 + LOD2 GLB...');
     await texturesReady;
     const lods = REALTIME_LOD_KEYS.map(key => ({ key, ...tree.buildGeometries(LOD_PRESETS[key]) }));
     const leafScale = leafColorScale(lods.map(l => l.foliage));
@@ -405,11 +452,14 @@ document.getElementById('input-load-json').addEventListener('change', async (e) 
     state.speciesId = data.speciesId;
     tree.setSpecies(data.speciesId, data.params);
     state.params = tree.params;
-    state.lod = data.lod ?? 'lod0';
+    // A null LOD is a custom budget. High-poly tiers exist only as presets.
+    const known = Object.hasOwn(LOD_PRESETS, data.lod ?? '');
+    state.lod = known ? data.lod : data.lod === null ? null : 'lod0';
     state.targetTris = data.targetTris ?? LOD_PRESETS.lod0.targetTris;
-    state.leafTier = data.leafTier ?? 'hero';
+    state.leafTier = ['hero', 'mid', 'far'].includes(data.leafTier) ? data.leafTier : 'hero';
+    if (known) state.leafTier = LOD_PRESETS[data.lod].leafTier;
     ui.syncFromState(state);
-    runRebuild(true, true);
+    rebuildNow(true, true);
     await applySpeciesTextures();
     showToast(`Loaded preset: ${tree.params.name}`);
   } catch (err) {
@@ -430,12 +480,18 @@ if (shotCam) {
     state.params = tree.params;
   }
   const lod = shotParams.get('lod');
-  if (lod && LOD_PRESETS[lod]) state.lod = lod;
+  if (lod && LOD_PRESETS[lod]) {
+    state.lod = lod;
+    state.targetTris = LOD_PRESETS[lod].targetTris;
+    state.leafTier = LOD_PRESETS[lod].leafTier;
+  }
+  if (shotParams.has('density')) tree.params.foliage.density = Number(shotParams.get('density'));
   state.windEnabled = false;
   if (shotParams.has('crease')) tree.params.foliage.midribCrease = true;
   if (shotParams.has('sun')) state.sunElevation = Number(shotParams.get('sun'));
   if (shotParams.has('az')) state.sunAzimuth = Number(shotParams.get('az'));
   studio.updateSun(state.sunElevation, state.sunAzimuth);
+  ui.syncFromState(state);
 }
 
 // Initial build + animation loop

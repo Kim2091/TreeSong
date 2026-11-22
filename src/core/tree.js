@@ -8,7 +8,7 @@ import { createTreeParams, DEFAULT_SPECIES_ID } from './species.js';
 import { generateTreeSkeleton } from './growth.js';
 import { buildWoodGeometry } from './wood-mesh.js';
 import {
-  buildFoliageGeometry, isInnerVolumeSite, selectLeafSites, trisPerSite, hasMidrib, CANOPY_NORMAL_BLEND,
+  buildFoliageGeometry, innerLeafTier, isInnerVolumeSite, selectLeafSites, trisPerSite, hasMidrib, CANOPY_NORMAL_BLEND,
 } from './foliage.js';
 import { LeafShape } from './species.js';
 
@@ -28,12 +28,17 @@ export const LOD_PRESETS = Object.freeze({
   // Path-traced presets: ray cost grows slowly with triangle count, so they keep nearly every leaf site.
   remix: { label: 'Remix Hero', targetTris: 450000, leafTier: 'hero', meshTolerance: 0.008, segmentScale: 1.0, ringStride: 1, dropTinyTwigs: false, midribCrease: true },
   remixLite: { label: 'Remix Lite', targetTris: 240000, leafTier: 'hero', meshTolerance: 0.02, segmentScale: 0.8, ringStride: 1, dropTinyTwigs: true, midribCrease: false },
+  // Close-up presets keep every leaf site at density 1. The targets are safety caps for dense foliage.
+  high: { label: 'High Poly', targetTris: 3000000, leafTier: 'high', meshTolerance: 0.004, segmentScale: 1.8, ringStride: 1, dropTinyTwigs: false, sdfVoxelScale: 0.5, weepingTolerance: 0.02, capTips: true },
+  ultra: { label: 'Ultra', targetTris: 6000000, leafTier: 'ultra', meshTolerance: 0.002, segmentScale: 2.4, ringStride: 1, dropTinyTwigs: false, sdfVoxelScale: 0.35, weepingTolerance: 0.01, capTips: true },
 });
 
 /** LOD presets offered for real-time exports and the preview. */
 export const REALTIME_LOD_KEYS = Object.freeze(['lod0', 'lod1', 'lod2']);
 /** LOD presets for the RTX Remix export. */
 export const REMIX_LOD_KEYS = Object.freeze(['remix', 'remixLite']);
+/** High-poly presets. Each key is also the name of its leaf tier. */
+export const HIGH_POLY_LOD_KEYS = Object.freeze(['high', 'ultra']);
 
 export class TreeSongTree extends THREE.Group {
   constructor(speciesId = DEFAULT_SPECIES_ID, overrides = {}) {
@@ -289,14 +294,25 @@ export class TreeSongTree extends THREE.Group {
    * Solve an exact Pareto-optimal mesh configuration to hit a target triangle budget.
    * When keepWood is true, returns the already-built wood BufferGeometry to avoid meshing twice!
    */
-  fitBudget(targetTris, { leafTier = 'hero', meshTolerance, segmentScale, ringStride, dropTinyTwigs, midribCrease, keepWood = false } = {}) {
+  fitBudget(targetTris, {
+    leafTier = 'hero', meshTolerance, segmentScale, ringStride, dropTinyTwigs, midribCrease,
+    sdfVoxelScale, weepingTolerance, capTips, keepWood = false,
+  } = {}) {
     if (!this.skeleton) this.grow();
     const t = Math.max(2500, targetTris);
     const tier = leafTier;
-    const tol = meshTolerance ?? (t >= 70000 ? 0.010 : t >= 30000 ? 0.028 : 0.065);
-    const seg = segmentScale ?? (t >= 70000 ? 1.0 : t >= 30000 ? 0.72 : 0.50);
-    const stride = ringStride ?? (t >= 70000 ? 1 : t >= 30000 ? 2 : 3);
-    const drop = dropTinyTwigs ?? (t < 60000);
+    const innerTier = innerLeafTier(tier);
+    // High-poly tiers take their wood settings from their preset, other tiers from the budget.
+    const preset = HIGH_POLY_LOD_KEYS.includes(tier) ? LOD_PRESETS[tier] : null;
+    const tol = meshTolerance ?? preset?.meshTolerance ?? (t >= 70000 ? 0.010 : t >= 30000 ? 0.028 : 0.065);
+    const seg = segmentScale ?? preset?.segmentScale ?? (t >= 70000 ? 1.0 : t >= 30000 ? 0.72 : 0.50);
+    const stride = ringStride ?? preset?.ringStride ?? (t >= 70000 ? 1 : t >= 30000 ? 2 : 3);
+    const drop = dropTinyTwigs ?? preset?.dropTinyTwigs ?? (t < 60000);
+    const fineWood = {};
+    for (const [key, value] of Object.entries({ sdfVoxelScale, weepingTolerance, capTips })) {
+      const resolved = value ?? preset?.[key];
+      if (resolved !== undefined) fineWood[key] = resolved;
+    }
     const crease = Boolean(midribCrease ?? this.params.foliage.midribCrease);
 
     // Measure exact wood cost for these wood settings.
@@ -305,6 +321,7 @@ export class TreeSongTree extends THREE.Group {
       segmentScale: seg,
       ringStride: stride,
       dropTinyTwigs: drop,
+      ...fineWood,
     });
     const woodTris = wood.index.count / 3;
     if (!keepWood) wood.dispose();
@@ -312,13 +329,13 @@ export class TreeSongTree extends THREE.Group {
     const shape = this.params.foliage.shape;
     const baseHex = this.params.foliage.baseHex;
     const perSiteOuter = trisPerSite(shape, tier, baseHex, crease);
-    const perSiteInner = tier === 'hero' ? trisPerSite(shape, 'mid', baseHex) : perSiteOuter;
+    const perSiteInner = innerTier !== tier ? trisPerSite(shape, innerTier, baseHex) : perSiteOuter;
     const totalSites = this.skeleton.leafSites.length;
     const remaining = Math.max(perSiteOuter, t - woodTris);
     let maxLeafSites = Math.min(totalSites, Math.max(1, Math.floor(remaining / perSiteOuter)));
 
-    if (tier === 'hero' && perSiteInner < perSiteOuter) {
-      // Exact two-tier outer-hero / inner-volume budget fit!
+    if (innerTier !== tier && perSiteInner < perSiteOuter) {
+      // Exact two-tier outer-shell / inner-volume budget fit!
       const keepGroups = this.params.foliage.phyllotaxis === 'opposite' || this.params.foliage.phyllotaxis === 'cluster';
       for (let pass = 0; pass < 2; pass++) {
         const sample = maxLeafSites < totalSites
@@ -345,6 +362,16 @@ export class TreeSongTree extends THREE.Group {
         keep++;
       }
       maxLeafSites = Math.max(1, keep);
+
+      // A smaller selection has another share of inner sites, so the ultra cap checks the final one.
+      while (tier === 'ultra' && maxLeafSites > 1 && maxLeafSites < totalSites) {
+        let used = 0;
+        for (const site of selectLeafSites(this.skeleton.leafSites, maxLeafSites, keepGroups)) {
+          used += isInnerVolumeSite(site, tier) ? perSiteInner : perSiteOuter;
+        }
+        if (used <= remaining) break;
+        maxLeafSites = Math.max(1, Math.min(maxLeafSites - 1, Math.floor((maxLeafSites * remaining * 0.998) / used)));
+      }
     }
 
     // Area-preserving leaf scale compensation when thinning for lower LODs
@@ -361,6 +388,7 @@ export class TreeSongTree extends THREE.Group {
       ringStride: stride,
       dropTinyTwigs: drop,
       midribCrease: crease,
+      ...fineWood,
       maxLeafSites,
       leafScale,
       targetTris: t,
@@ -414,7 +442,7 @@ export class TreeSongTree extends THREE.Group {
     this.foliageMaterial.userData.sssColor.setHex(this.params.foliage.sssHex ?? 0x9bb54c);
     this._syncFoliageLook();
     const { wood, foliage, stats } = this.buildGeometries(detail);
-    this.foliageMaterial.userData.canopyBlend = CANOPY_NORMAL_BLEND[foliage.userData.leafTier] ?? 0.6;
+    this.foliageMaterial.userData.canopyBlend = CANOPY_NORMAL_BLEND[foliage.userData.leafTier];
     this.woodMesh.geometry.dispose();
     this.woodMesh.geometry = wood;
     this.foliageMesh.geometry.dispose();

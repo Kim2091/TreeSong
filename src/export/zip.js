@@ -1,8 +1,12 @@
 /**
  * Zero-dependency standard PKZIP (STORE) archive builder.
- * Works identically in browsers and Node.js to bundle .usda scenes and PBR texture folders
+ * Works identically in browsers and Node.js to bundle USD scenes and PBR texture folders
  * into a single portable .zip download (JPEGs/PNGs are already compressed).
  */
+
+/** Limits of an archive without ZIP64 records. */
+const MAX_ZIP_BYTES = 0xffffffff;
+const MAX_ZIP_ENTRIES = 0xffff;
 
 const CRC_TABLE = new Uint32Array(256);
 for (let n = 0; n < 256; n++) {
@@ -55,6 +59,9 @@ export function createZip(entries) {
     centralTotal += 46 + f.nameBytes.length;
   }
   const totalSize = localTotal + centralTotal + 22;
+  if (totalSize > MAX_ZIP_BYTES || normalized.length > MAX_ZIP_ENTRIES) {
+    throw new Error('The export does not fit in a zip file (4 GB, 65535 files). Lower the triangle count.');
+  }
   const out = new Uint8Array(totalSize);
   const view = new DataView(out.buffer);
 

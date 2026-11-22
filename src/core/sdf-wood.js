@@ -303,13 +303,20 @@ export function buildSeamlessSdfWood(skeleton, detail = {}) {
   // (diameter >= 3.1 voxels) so limbs NEVER alias into pinched hourglasses or sawtooth beads!
   // Thinner outer branches seamlessly continue as smooth analytical Bishop-frame tubes.
   const segScale = detail.segmentScale ?? 1.0;
-  const voxelSize = THREE.MathUtils.clamp(
+  const baseVoxelSize = THREE.MathUtils.clamp(
     trunkBaseRadius * (segScale >= 0.9 ? 0.155 : segScale >= 0.65 ? 0.22 : 0.30),
     0.048,
     0.150,
   );
+  // `sdfVoxelScale` refines only the extraction. Coverage, features and the handover to tubes follow
+  // the base voxel, so a finer surface meets the tubes at the same rings.
+  const voxelScale = THREE.MathUtils.clamp(detail.sdfVoxelScale ?? 1, 0.25, 1);
+  const voxelSize = baseVoxelSize * voxelScale;
+  // A fine grid resolves steps and beads in the field, so a refined surface uses continuous terms:
+  // faded flare and relief limits, and a plain union of the capsules within each chain.
+  const refined = voxelScale < 1;
   const minSdfRadius = Math.max(
-    voxelSize * 1.55,
+    baseVoxelSize * 1.55,
     trunkBaseRadius * (segScale >= 0.9 ? 0.28 : segScale >= 0.65 ? 0.34 : 0.42),
   );
 
@@ -338,7 +345,7 @@ export function buildSeamlessSdfWood(skeleton, detail = {}) {
     let endIdx = 0;
     if (chain.isRoot) {
       // Stop roots in SDF while still >= 1.35 * voxelSize (tube mesher continues tapered tips cleanly underground!)
-      const minRootR = Math.max(0.055, voxelSize * 1.35);
+      const minRootR = Math.max(0.055, baseVoxelSize * 1.35);
       for (let i = 1; i < secs.length; i++) {
         if (secs[i].radius >= minRootR) endIdx = i;
         else break;
@@ -411,11 +418,11 @@ export function buildSeamlessSdfWood(skeleton, detail = {}) {
     };
   }
 
-  const features = buildOrganicFeatures(skeleton, heavyChains, seed, bark, voxelSize);
+  const features = buildOrganicFeatures(skeleton, heavyChains, seed, bark, baseVoxelSize);
 
   // Build coarse spatial hash for O(1) per-voxel capsule lookup.
   const maxBlendPad = Math.max(0.32, trunkBaseRadius * 0.95);
-  const grid = new CapsuleGrid(Math.max(0.65, voxelSize * 10));
+  const grid = new CapsuleGrid(Math.max(0.65, baseVoxelSize * 10));
   for (const seg of segments) {
     grid.insert(seg, maxBlendPad);
   }
@@ -436,6 +443,14 @@ export function buildSeamlessSdfWood(skeleton, detail = {}) {
     let bestChainId = -1;
     let bestIsTrunk = false;
     let bestIsRoot = false;
+    // The grid lists the capsules of each chain next to each other.
+    let runChain = -1;
+    let runD = 1e9;
+    let runK = 0;
+    const blendRun = () => {
+      const k = runChain === bestChainId ? runK * 0.32 : runK;
+      dWood = dWood > 1e8 ? runD : smin(dWood, runD, k);
+    };
 
     for (let i = 0; i < nearby.length; i++) {
       const seg = nearby[i];
@@ -445,7 +460,8 @@ export function buildSeamlessSdfWood(skeleton, detail = {}) {
       // Sculpted fluted buttress flare on lower trunk bole.
       if (seg.isTrunk && y < flareHeight * 1.45) {
         const yClamped = Math.max(0, y);
-        const flareEnv = flareAmp * Math.exp(-yClamped / flareHeight);
+        let flareEnv = flareAmp * Math.exp(-yClamped / flareHeight);
+        if (refined) flareEnv *= 1 - THREE.MathUtils.smoothstep(y, flareHeight * 0.7, flareHeight * 1.45);
         if (flareEnv > 0.005) {
           const ang = Math.atan2(res.dz, res.dx);
           const flute = 0.72 + 0.34 * Math.cos(fluteCount * ang + flutePhase) + 0.14 * Math.cos(Math.max(2, fluteCount - 2) * ang - flutePhase);
@@ -454,8 +470,9 @@ export function buildSeamlessSdfWood(skeleton, detail = {}) {
       }
       // HPG 2025 Fig. 3 + Chalmers Sec. 2.2.2: Procedural Worley bark plates + ridged
       // turbulent bark furrows stretched vertically along the bole for authentic 3D relief!
-      if (res.rad > 0.08 && Math.abs(ds) < 0.22) {
-        const barkRelief = Math.min(0.028, res.rad * 0.072);
+      if (res.rad > (refined ? 0.06 : 0.08) && Math.abs(ds) < 0.22) {
+        let barkRelief = Math.min(0.028, res.rad * 0.072);
+        if (refined) barkRelief *= THREE.MathUtils.smoothstep(res.rad, 0.06, 0.1);
         const ridge = ridged3D(x * 3.4, y * 1.05, z * 3.4, seed ^ 0x41c64e6d, 2);
         const plate = Math.min(0.85, worley3D(x * 4.2, y * 1.15, z * 4.2, seed ^ 0x6c8e9cf5));
         // Raised plates (low Worley F1) + deep vertical fissures (low ridge)
@@ -464,6 +481,18 @@ export function buildSeamlessSdfWood(skeleton, detail = {}) {
       // Gently flatten surface roots along the soil plane.
       if (seg.isRoot && y < 0.35 && res.dy > 0) {
         ds += res.dy * 0.14;
+      }
+
+      if (refined) {
+        if (seg.chainId !== runChain) {
+          if (runChain >= 0) blendRun();
+          runChain = seg.chainId;
+          runD = 1e9;
+        }
+        if (ds < runD) {
+          runD = ds;
+          runK = seg.blendK;
+        }
       }
 
       if (ds < bestRawD) {
@@ -478,6 +507,7 @@ export function buildSeamlessSdfWood(skeleton, detail = {}) {
         secondRawD = ds;
       }
 
+      if (refined) continue;
       if (dWood > 1e8) {
         dWood = ds;
       } else {
@@ -486,6 +516,7 @@ export function buildSeamlessSdfWood(skeleton, detail = {}) {
         dWood = smin(dWood, ds, k);
       }
     }
+    if (refined) blendRun();
 
     // 1. Add sculpted 3D multi-lobed burls (smooth union)
     let burlMask = 0;
@@ -636,7 +667,57 @@ export function buildSeamlessSdfWood(skeleton, detail = {}) {
     }
   };
 
-  for (const seg of segments) {
+  // A refined grid follows the surface from cell to cell. That costs the surface area rather than
+  // the boxed volume, and the surface stays closed wherever it bulges past a segment's box.
+  function traceSurface() {
+    const open = [];
+    const visit = (ix, iy, iz) => {
+      const key = pack(ix, iy, iz);
+      if (activeVoxels.has(key)) return;
+      activeVoxels.add(key);
+      open.push(ix, iy, iz);
+    };
+    // Seeds are the first surface crossings along both directions of each axis from inside every segment.
+    const maxSteps = Math.ceil((4 * trunkBaseRadius + 2) * invV);
+    for (const seg of segments) {
+      const start = [seg.ax + 0.5 * seg.abx, seg.ay + 0.5 * seg.aby, seg.az + 0.5 * seg.abz].map(c => Math.round(c * invV));
+      if (getCorner(...start) >= 0) continue;
+      for (let axis = 0; axis < 3; axis++) {
+        for (const dir of [1, -1]) {
+          const at = start.slice();
+          for (let step = 0; step < maxSteps; step++) {
+            at[axis] += dir;
+            if (getCorner(...at) < 0) continue;
+            // The crossing cell has the lower end of the crossing edge as its first corner.
+            if (dir > 0) at[axis] -= 1;
+            visit(...at);
+            break;
+          }
+        }
+      }
+    }
+    while (open.length) {
+      const iz = open.pop();
+      const iy = open.pop();
+      const ix = open.pop();
+      let mask = 0;
+      for (let c = 0; c < 8; c++) {
+        if (getCorner(ix + (c & 1), iy + ((c >> 1) & 1), iz + (c >> 2)) < 0) mask |= 1 << c;
+      }
+      // The surface continues across every face whose corners differ in sign.
+      const crosses = face => (mask & face) !== 0 && (mask & face) !== face;
+      if (crosses(0x55)) visit(ix - 1, iy, iz);
+      if (crosses(0xaa)) visit(ix + 1, iy, iz);
+      if (crosses(0x33)) visit(ix, iy - 1, iz);
+      if (crosses(0xcc)) visit(ix, iy + 1, iz);
+      if (crosses(0x0f)) visit(ix, iy, iz - 1);
+      if (crosses(0xf0)) visit(ix, iy, iz + 1);
+    }
+  }
+
+  if (refined) traceSurface();
+
+  for (const seg of refined ? [] : segments) {
     const rPad = Math.max(seg.ra, seg.rb) + (seg.isTrunk && Math.min(seg.ay, seg.by) < flareHeight ? seg.ra * flareAmp * 1.15 : 0) + seg.blendK * 0.7 + voxelSize * 1.2;
     markBox(
       Math.min(seg.ax, seg.bx) - rPad,
@@ -647,11 +728,11 @@ export function buildSeamlessSdfWood(skeleton, detail = {}) {
       Math.max(seg.az, seg.bz) + rPad,
     );
   }
-  for (const b of features.burls) {
+  for (const b of refined ? [] : features.burls) {
     const r = b.r * 1.6 + voxelSize * 2;
     markBox(b.cx - r, b.cy - r, b.cz - r, b.cx + r, b.cy + r, b.cz + r);
   }
-  for (const h of features.hollows) {
+  for (const h of refined ? [] : features.hollows) {
     const r = h.collarR * 1.8 + voxelSize * 2;
     markBox(
       Math.min(h.mouthPos.x, h.innerPos.x) - r,
@@ -662,7 +743,7 @@ export function buildSeamlessSdfWood(skeleton, detail = {}) {
       Math.max(h.mouthPos.z, h.innerPos.z) + r,
     );
   }
-  for (const w of features.wounds) {
+  for (const w of refined ? [] : features.wounds) {
     const r = w.cavRadius * 1.6 + voxelSize * 2;
     markBox(
       Math.min(w.a.x, w.b.x) - r,
@@ -1054,9 +1135,26 @@ export function buildSeamlessSdfWood(skeleton, detail = {}) {
     }
   }
 
+  // Pulls a tube vertex toward its axis until it lies under the refined surface.
+  function tuckInside(vertex, axisPoint) {
+    const margin = voxelSize * 0.35;
+    if (evalSDF(vertex.x, vertex.y, vertex.z) <= -margin) return;
+    let outside = 1;
+    let inside = 0;
+    const p = new THREE.Vector3();
+    for (let i = 0; i < 10; i++) {
+      const t = (outside + inside) / 2;
+      p.lerpVectors(axisPoint, vertex, t);
+      if (evalSDF(p.x, p.y, p.z) <= -margin) inside = t;
+      else outside = t;
+    }
+    vertex.lerpVectors(axisPoint, vertex, inside);
+  }
+
   return {
     buffers,
     sdfCoverage,
+    tuckInside: refined ? tuckInside : undefined,
     stats: {
       activeWounds: features.wounds.length,
       activeHollows: features.hollows.length,

@@ -117,21 +117,12 @@ export function embedTexturesInGLB(glbArrayBuffer, textures) {
 
   if (extraChunks.length === 0) return glbArrayBuffer;
 
-  // Rebuild aligned BIN buffer
-  const newBin = new Uint8Array(binCursor);
-  newBin.set(binPayload, 0);
-  let p = binPayload.length + binPadStart;
-  for (const ch of extraChunks) {
-    newBin.set(ch.raw, p);
-    p += ch.raw.length + ch.pad;
-  }
-
   gltf.buffers = gltf.buffers ?? [{ byteLength: 0 }];
-  gltf.buffers[0].byteLength = newBin.length;
+  gltf.buffers[0].byteLength = binCursor;
 
   const newJsonRaw = new TextEncoder().encode(JSON.stringify(gltf));
   const newJsonPaddedLen = pad4(newJsonRaw.length);
-  const newBinPaddedLen = pad4(newBin.length);
+  const newBinPaddedLen = pad4(binCursor);
   const totalLen = 12 + 8 + newJsonPaddedLen + 8 + newBinPaddedLen;
 
   const out = new ArrayBuffer(totalLen);
@@ -153,7 +144,13 @@ export function embedTexturesInGLB(glbArrayBuffer, textures) {
   const binStart = 20 + newJsonPaddedLen;
   outView.setUint32(binStart, newBinPaddedLen, true);
   outView.setUint32(binStart + 4, 0x004e4942, true); // 'BIN\0'
-  outBytes.set(newBin, binStart + 8);
+  // The aligned BIN payload goes straight into the output, so the geometry is copied once.
+  outBytes.set(binPayload, binStart + 8);
+  let p = binStart + 8 + binPayload.length + binPadStart;
+  for (const ch of extraChunks) {
+    outBytes.set(ch.raw, p);
+    p += ch.raw.length + ch.pad;
+  }
 
   return out;
 }

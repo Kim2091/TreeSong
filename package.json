@@ -1,6 +1,6 @@
 {
   "name": "treesong",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Procedural deciduous tree generator for RTX Remix, with GLB and USD export.",
   "private": true,
   "homepage": "https://kim2091.github.io/TreeSong/",
