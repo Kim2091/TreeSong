@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>TreeSong — Botanical Procedural Tree Studio</title>
+    <link rel="stylesheet" href="/src/app/style.css" />
+  </head>
+  <body>
+    <div id="app">
+      <div id="viewport-wrap">
+        <canvas id="viewport"></canvas>
+
+        <!-- Live Telemetry HUD -->
+        <div id="hud" class="glass">
+          <div class="hud-title">
+            <span class="brand-dot"></span>
+            <strong id="hud-species">White Oak</strong>
+            <em id="hud-latin">Quercus alba</em>
+          </div>
+          <div class="hud-grid">
+            <div><span class="k">Triangles</span><span id="hud-tris" class="v">—</span></div>
+            <div><span class="k">Wood / Leaf</span><span id="hud-split" class="v">—</span></div>
+            <div><span class="k">Leaf Sites</span><span id="hud-sites" class="v">—</span></div>
+            <div><span class="k">Organic Detail</span><span id="hud-organic" class="v">—</span></div>
+            <div><span class="k">Build Time</span><span id="hud-ms" class="v">—</span></div>
+            <div><span class="k">Bark Map</span><span id="hud-bark" class="v">—</span></div>
+          </div>
+        </div>
+
+        <!-- Bottom Camera & Inspection Bar -->
+        <div id="toolbar" class="glass">
+          <button data-cam="full" class="tb-btn active" title="Frame full tree">Full Tree</button>
+          <button data-cam="trunk" class="tb-btn" title="Inspect lower trunk, roots, wounds & burls">Trunk &amp; Wounds</button>
+          <button data-cam="seams" class="tb-btn" title="Inspect primary fork collars & saddles">Branch Seams</button>
+          <button data-cam="macro" class="tb-btn" title="Close-up on sculpted 3D leaves/petals">Leaf Macro</button>
+          <span class="tb-sep"></span>
+          <button id="btn-bare-wood" class="tb-btn" title="Hide foliage to inspect wood skeleton">Bare Wood</button>
+          <button id="btn-wireframe" class="tb-btn" title="Toggle wireframe overlay">Wireframe</button>
+          <button id="btn-wind" class="tb-btn active" title="Toggle breeze animation">Wind</button>
+        </div>
+
+        <!-- Full-viewport drop hint for PolyHaven / FreePBR bark textures -->
+        <div id="drop-overlay" class="hidden">
+          <div class="drop-card">
+            <h3>Drop PolyHaven or FreePBR Bark Maps</h3>
+            <p>Auto-detects <code>_diff / _albedo / _Color</code>, <code>_nor_gl / _normal-ogl / _NormalGL</code>, <code>_rough / _roughness</code>, <code>_arm</code>, and <code>_disp / _height</code>.</p>
+          </div>
+        </div>
+      </div>
+
+      <!-- Studio Inspector Sidebar -->
+      <aside id="sidebar">
+        <header class="sb-header">
+          <div>
+            <h1>TREESONG</h1>
+            <p class="subtitle">Botanical Tree Studio &middot; Opaque 3D PBR</p>
+          </div>
+          <span class="badge">Beta</span>
+        </header>
+
+        <div id="controls" class="sb-body"></div>
+
+        <footer class="sb-footer">
+          <div class="export-row">
+            <button id="btn-export-usd" class="btn primary" title="Generic USD + PBR textures for DCC tools. For RTX Remix, use the RTX Remix Export section">Export USD (.zip)</button>
+            <button id="btn-export-glb" class="btn primary" title="Export self-contained GLB with embedded bark &amp; foliage PBR textures">Export GLB</button>
+          </div>
+          <div class="export-row secondary">
+            <button id="btn-export-usd-lods" class="btn" title="Export LOD0 + LOD1 + LOD2 .usd files + shared textures/ folder (.zip)">USD 3-LODs</button>
+            <button id="btn-export-lods" class="btn" title="Export LOD0 + LOD1 + LOD2 in a single textured GLB">GLB 3-LODs</button>
+            <button id="btn-save-json" class="btn">Save</button>
+            <label class="btn file-btn">
+              Load
+              <input id="input-load-json" type="file" accept=".json" hidden />
+            </label>
+          </div>
+          <nav class="about-links">
+            <a href="https://github.com/Kim2091/TreeSong" target="_blank" rel="noopener">Source</a>
+            <a href="https://github.com/Kim2091/TreeSong/blob/main/ASSETS.md" target="_blank" rel="noopener">Textures</a>
+            <a href="https://github.com/Kim2091/TreeSong/blob/main/THIRD_PARTY_NOTICES.md" target="_blank" rel="noopener">Licenses</a>
+          </nav>
+        </footer>
+      </aside>
+    </div>
+
+    <div id="toast" class="hidden"></div>
+    <script type="module" src="/src/app/main.js"></script>
+  </body>
+</html>

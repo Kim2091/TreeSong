@@ -1,0 +1,28 @@
+{
+  "name": "treesong",
+  "version": "0.1.0",
+  "description": "Procedural deciduous tree generator for RTX Remix, with GLB and USD export.",
+  "private": true,
+  "homepage": "https://kim2091.github.io/TreeSong/",
+  "repository": { "type": "git", "url": "https://github.com/Kim2091/TreeSong.git" },
+  "type": "module",
+  "license": "MIT",
+  "bin": {
+    "treesong": "./src/cli/index.js"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "test": "node --test tests/*.test.mjs",
+    "cli": "node src/cli/index.js"
+  },
+  "dependencies": {
+    "jpeg-js": "^0.4.4",
+    "pngjs": "^7.0.0",
+    "three": "^0.169.0"
+  },
+  "devDependencies": {
+    "vite": "^5.4.8"
+  }
+}
