@@ -9,6 +9,7 @@ import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
 import { SPECIES_LIST, LeafShape } from '../src/core/species.js';
 import { TreeSongTree, LOD_PRESETS, REALTIME_LOD_KEYS } from '../src/core/tree.js';
 import { getLeafTemplates, PATH_TRACED_NORMAL_BLEND } from '../src/core/foliage.js';
+import { isConifer } from '../src/core/conifer.js';
 import {
   BARK_CATALOG, classifyPbrFiles, getBundledBarkUrls, getBundledFoliageUrls, getExposedWoodUrls,
 } from '../src/core/texture-catalog.js';
@@ -137,8 +138,10 @@ test('determinism: identical species and seed produce identical wood and foliage
 });
 
 test('all 12 temperate deciduous species generate valid finite geometry and satisfy LOD0/LOD1/LOD2 budgets', () => {
-  assert.equal(SPECIES_LIST.length, 12);
-  for (const sp of SPECIES_LIST) {
+  // conifers have their own tests (conifer.test.mjs)
+  const deciduous = SPECIES_LIST.filter(sp => !isConifer(sp));
+  assert.equal(deciduous.length, 12);
+  for (const sp of deciduous) {
     const tree = new TreeSongTree(sp.id);
     tree.grow();
 

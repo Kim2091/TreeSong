@@ -154,7 +154,8 @@ Per species (`<id>` = species id, e.g. `white_oak`):
 Per leaf shape (`<key>` = `FOLIAGE_CATALOG` value, e.g. `oak`, `cherry_blossom`):
 
 - `leaf_<key>_normal.dds` — 2048x1024, BC5, octahedral. Every shape has this map. The midrib fold is baked
-  in for every shape except `ginkgo` and `cherry_blossom`
+  in for every shape except `ginkgo`, `cherry_blossom` and the conifer `spruce` (a needle spray has no
+  midrib; its fold is modeled in the geometry)
 - `leaf_<key>_roughness.dds` — 2048x1024, BC1 UNORM
 
 Per bark preset (`<preset>` = `BARK_CATALOG` key):
@@ -190,7 +191,9 @@ tint and bark preset never affect it.
 
 `<key>_Color.jpg` is linear-light albedo stored as sRGB, about 0.10-0.15 luminance for green leaves.
 Tile 0 has the same albedo. The other tiles divide out the species base color and apply their own,
-without normalizing brightness. Transmittance per channel is `min(1.5 * R, 0.9 - R)` before the vein
+without normalizing brightness. With `foliage.remixTint` set (a hex color, optional), every tile uses it
+in place of the species base color, so tile 0 becomes that color times the map's detail. Conifers age to
+a dull olive (tile 3) and dead needles to a dark rust (tile 7), never to a broadleaf's yellow. Transmittance per channel is `min(1.5 * R, 0.9 - R)` before the vein
 mask, so reflectance plus transmittance stays below 1.
 
 ## Normal encoding

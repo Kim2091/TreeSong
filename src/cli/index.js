@@ -38,7 +38,7 @@ Usage:
 
 Options:
   --species <id>         Species id (e.g. white_oak, cherry_blossom, weeping_willow)
-  --all                  Generate all 12 temperate deciduous species (for batch)
+  --all                  Generate every species (for batch)
   --seed <number>        Random seed override
   --lod <name>           Single LOD preset (default: lod0): ${Object.keys(LOD_PRESETS).join(', ')}
   --lods <list>          Comma-separated LOD list for batch (default: lod0,lod1,lod2)
@@ -312,7 +312,7 @@ async function main() {
     return;
   }
   if (cmd === 'list') {
-    console.log('\nAvailable TreeSong Temperate Deciduous Species (12):\n');
+    console.log(`\nAvailable TreeSong species (${SPECIES_LIST.length}):\n`);
     console.log('ID'.padEnd(20) + 'Name'.padEnd(22) + 'Latin'.padEnd(28) + 'Height'.padEnd(8) + 'Leaf'.padEnd(16) + 'Bark');
     console.log('-'.repeat(106));
     for (const sp of SPECIES_LIST) {

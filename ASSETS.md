@@ -46,3 +46,4 @@ Everything in `public/textures/wood` was generated procedurally by Kim2091, with
 ## Leaf and petal maps: MIT
 
 Everything in `public/textures/foliage` was generated procedurally by Kim2091, with no source images. It is covered by this project's [MIT license](LICENSE).
+The `spruce_*` needle-spray maps are drawn by `scripts/make_conifer_maps.py`.

@@ -11,6 +11,7 @@ import * as THREE from 'three';
 import { RNG, noise3D } from './rng.js';
 import { buildSeamlessSdfWood } from './sdf-wood.js';
 import { WOOD_GROUP } from './exposed-wood.js';
+import { isConifer } from './conifer.js';
 
 const TURN = Math.PI * 2;
 const UP = new THREE.Vector3(0, 1, 0);
@@ -131,6 +132,13 @@ export function buildWoodGeometry(skeleton, detail = {}) {
   const segmentScale = detail.segmentScale ?? 1.0;
   const minStride = detail.ringStride ?? 1;
   const dropTinyTwigs = detail.dropTinyTwigs ?? false;
+  // A conifer's side shoots are as thin as a broadleaf's twigs and far more numerous (a comb on every
+  // limb): light LODs leave them to the needle sprays, or the wood would take most of the budget.
+  const conifer = isConifer(params);
+  const tinyOrder = conifer ? 2 : 3;
+  const tinyRadius = conifer ? 0.03 : 0.012;
+  // Light conifer LODs (tree.js fitBudget) also leave out limbs thinner than this.
+  const minChainRadius = detail.minChainRadius ?? 0;
   const capTips = detail.capTips ?? false;
   // The welded surface has no beads at its joints, so continuation tubes start well inside it.
   const handoverRadius = 0.92;
@@ -158,9 +166,10 @@ export function buildWoodGeometry(skeleton, detail = {}) {
     const coveredEnd = sdfCoverage.get(chain.id);
     if (coveredEnd !== undefined && coveredEnd >= chain.sections.length - 1) continue;
 
-    if (dropTinyTwigs && !chain.isTrunk && !chain.isRoot && chain.baseRadius < 0.012 && chain.order >= 3) {
+    if (dropTinyTwigs && !chain.isTrunk && !chain.isRoot && chain.baseRadius < tinyRadius && chain.order >= tinyOrder) {
       continue;
     }
+    if (minChainRadius > 0 && !chain.isTrunk && !chain.isRoot && chain.baseRadius < minChainRadius) continue;
     let chainToMesh = chain;
     let isSdfContinuation = false;
     if (coveredEnd !== undefined && coveredEnd > 0) {

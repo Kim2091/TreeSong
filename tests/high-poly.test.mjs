@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
-import { SPECIES_LIST, LeafShape } from '../src/core/species.js';
+import { SPECIES_LIST, LeafShape, CONIFER_SHAPES } from '../src/core/species.js';
 import { TreeSongTree, LOD_PRESETS, HIGH_POLY_LOD_KEYS } from '../src/core/tree.js';
 import {
   CANOPY_NORMAL_BLEND, PATH_TRACED_NORMAL_BLEND, buildFoliageGeometry, getLeafTemplates,
@@ -146,7 +146,11 @@ test('high-poly leaves stay attached at the root and reach their detail targets'
     }
     assert.ok(nearest < 0.03, `${label}: root is ${nearest} from the origin`);
     const tris = tpl.indices.length / 3;
-    const [min, max] = BLADES[shape] ? (tier === 'high' ? [100, 220] : [300, 600]) : (tier === 'high' ? [50, 90] : [150, 260]);
+    // A conifer has several times as many leaf sites (needle sprays) as a broadleaf has leaves, so its
+    // sprays stay lighter for the trees to fit the presets.
+    const [min, max] = BLADES[shape] ? (tier === 'high' ? [100, 220] : [300, 600])
+      : CONIFER_SHAPES.has(shape) ? (tier === 'high' ? [40, 90] : [90, 200])
+        : (tier === 'high' ? [50, 90] : [150, 260]);
     assert.ok(tris >= min && tris <= max, `${label}: ${tris} triangles`);
   }, [-1, 2]);
 });

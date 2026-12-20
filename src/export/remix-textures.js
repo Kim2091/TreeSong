@@ -5,7 +5,7 @@
  * atlases, per-preset bark maps, and the exposed wood atlas. The code runs unchanged in the
  * browser, in a worker and in Node; callers supply decoded RGBA images through `loadImage`.
  */
-import { SPECIES, LeafShape } from '../core/species.js';
+import { SPECIES, LeafShape, CONIFER_SHAPES } from '../core/species.js';
 import { BARK_CATALOG, FOLIAGE_CATALOG, getExposedWoodUrls } from '../core/texture-catalog.js';
 
 // DXGI formats from the contract.
@@ -35,7 +35,8 @@ const ATLAS_ROWS = 2;
 const PAD_FRACTION = 8 / 1024;
 const ALBEDO_TILE = 1024;
 const DETAIL_TILE = 512;
-const NO_FOLD_SHAPES = new Set([LeafShape.Ginkgo, LeafShape.CherryBlossom].map(s => FOLIAGE_CATALOG[s]));
+// Sprays model their fold in the geometry, so their normal map has none baked in.
+const NO_FOLD_SHAPES = new Set([LeafShape.Ginkgo, LeafShape.CherryBlossom, LeafShape.Spruce].map(s => FOLIAGE_CATALOG[s]));
 const SURFACE_MAX_SIZE = 2048;
 
 const FOLIAGE_DIR = 'foliage';
@@ -992,7 +993,7 @@ function tiledAtlas(inner, tile) {
 
 function leafSpeciesParams(speciesId) {
   const f = SPECIES[speciesId].foliage;
-  return { baseHex: f.baseHex, autumnPalette: f.autumnPalette ?? [] };
+  return { baseHex: f.baseHex, remixTint: f.remixTint, autumnPalette: f.autumnPalette ?? [] };
 }
 
 // Autumn tiles match the average shading that the preview gives turned leaves.
@@ -1008,10 +1009,13 @@ function buildLeafSpecies(speciesId, key, images) {
 
   // The color map is albedo. Dividing out the base color leaves the detail that each tile re-tints.
   // The detail keeps its brightness, so the summer tile has the albedo of the color map.
-  const base = hexToLinear(sp.baseHex);
+  // `foliage.remixTint` (optional) re-tints the exported atlas: the summer tile then has that colour times the
+  // map's detail, and the other tiles follow it, so a species can match a scene without a new color map.
+  const mapBase = hexToLinear(sp.baseHex);
   const src = toFloat(images[`${FOLIAGE_DIR}/${key}_Color.jpg`], 'linear');
   const detail = resize(src, size, size);
-  for (let i = 0; i < detail.data.length; i++) detail.data[i] /= base[i % 3];
+  for (let i = 0; i < detail.data.length; i++) detail.data[i] /= mapBase[i % 3];
+  const base = sp.remixTint === undefined || sp.remixTint === null ? mapBase : hexToLinear(sp.remixTint);
 
   const coord = i => (i + 0.5) / size;
   const margin = new Float32Array(size);
@@ -1059,8 +1063,13 @@ function buildLeafSpecies(speciesId, key, images) {
   emitTile(2, flat([base[0] * 0.78, base[1] * 0.88, base[2] * 0.95]));
 
   // Aged leaf: yellowed blade, small brown spots, browned tip and margins.
-  const aged = [0.35, 0.28, 0.08].map((a, k) => base[k] * 0.45 + a * 0.55);
-  const brown = [0.16, 0.09, 0.035];
+  // Evergreen needles age toward a dull olive with dark tips instead: a spruce never yellows
+  // like a broadleaf in late summer, and an orange tile reads as dead branches across the crown.
+  const conifer = CONIFER_SHAPES.has(SPECIES[speciesId].foliage.shape);
+  const aged = conifer
+    ? base.map((b, k) => b * [0.95, 0.82, 0.62][k])
+    : [0.35, 0.28, 0.08].map((a, k) => base[k] * 0.45 + a * 0.55);
+  const brown = conifer ? base.map((b, k) => b * [0.75, 0.55, 0.4][k]) : [0.16, 0.09, 0.035];
   const spotA = smoothNoise(rng, size, 90);
   const spotB = smoothNoise(rng, size, 12);
   const edgeNoise = smoothNoise(rng, size, 24);
@@ -1079,7 +1088,8 @@ function buildLeafSpecies(speciesId, key, images) {
     });
   }
 
-  const dry = [0.26, 0.16, 0.075];
+  // Dead needles keep a darker rust than dead broadleaf blades.
+  const dry = conifer ? [0.1, 0.058, 0.028] : [0.26, 0.16, 0.075];
   const m = mottle(0.10);
   emitTile(7, (x, y, i, c) => {
     const dark = 1 - 0.35 * Math.min(1, Math.max(0, margin[x] + 0.6 * tip[y]));

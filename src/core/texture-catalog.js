@@ -98,6 +98,7 @@ export const FOLIAGE_CATALOG = {
   [LeafShape.Willow]: 'willow',
   [LeafShape.Ash]: 'ash',
   [LeafShape.Aspen]: 'aspen',
+  [LeafShape.Spruce]: 'spruce',
 };
 
 export function getBundledBarkUrls(preset, basePrefix = './textures/bark') {

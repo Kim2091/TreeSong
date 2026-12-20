@@ -8,7 +8,7 @@
  * - 5-view outer-crown-priority LOD site selection + canopy AO + linear-space autumnMix
  */
 import * as THREE from 'three';
-import { LeafShape } from './species.js';
+import { LeafShape, CONIFER_SHAPES } from './species.js';
 import { buildHighPolyLeaf } from './leaf-highpoly.js';
 
 /**
@@ -332,6 +332,88 @@ function makeGinkgoTemplate(tier, baseHex, variant, damagePattern) {
   return finalizeTemplate(positions, colors, uvs, indices);
 }
 
+// Needle sprays (conifers): teeth per side and midrib points per tier. The outline is serrated (the needle
+// tips of the spray's side shoots), the spray is folded along its shoot like a low roof, and the map
+// (scripts/make_conifer_maps.py) holds the needles.
+const SPRAY_DETAIL = {
+  ultra: { teeth: 24, midrib: 10 },
+  high: { teeth: 12, midrib: 5 },
+  hero: { teeth: 5, midrib: 2 },
+  mid: { teeth: 3, midrib: 1 },
+  far: { teeth: 2, midrib: 1 },
+};
+const SPRAY_MAX_W = 0.17;
+
+/** Half-width envelope of a spray at axial position y: narrow at the base, widest past the middle. */
+function sprayWidth(y) {
+  return SPRAY_MAX_W * Math.pow(Math.sin(Math.PI * Math.min(1, Math.max(0, y)) ** 0.85), 0.8);
+}
+
+function makeSprayTemplate(tier, variant, damagePattern) {
+  const { teeth, midrib } = SPRAY_DETAIL[tier];
+  const positions = [], colors = [], uvs = [], indices = [];
+  const fold = 0.45;          // edge drop per unit of half-width (the roof)
+  const arch = 0.05;
+  const droop = 0.07 + 0.03 * variant;
+  // A worn spray has a few dry, browned needles at its tip.
+  const dry = damagePattern >= 0 ? 0.35 + 0.1 * (damagePattern % 4) : 0;
+  const add = (x, y, zLift = 0) => {
+    const z = -fold * Math.abs(x) + arch * Math.sin(Math.PI * y) - droop * y * y + zLift + variant * 0.03 * x * y;
+    positions.push(x + variant * 0.02 * y * y, y, z);
+    uvs.push(0.5 + (x / (2 * SPRAY_MAX_W)) * 0.94, y);
+    const tone = 0.86 + 0.2 * y;
+    const d = dry * Math.max(0, (y - 0.6) / 0.4);
+    colors.push(tone * (1 + 0.7 * d), tone * (1 - 0.35 * d), tone * (1 - 0.45 * d));
+    return positions.length / 3 - 1;
+  };
+  const root = add(0, 0);
+  const tip = add(0, 1, 0);
+  const mids = [];
+  for (let k = 1; k <= midrib; k++) mids.push(add(0, k / (midrib + 1), 0.012));
+  for (const sg of [1, -1]) {
+    // Edge: a notch then a tooth, `teeth` times, between y = 0.06 and 0.97.
+    const edge = [];
+    for (let i = 0; i < teeth; i++) {
+      const yN = 0.06 + (0.91 * (i + 0.15)) / teeth;
+      const yT = 0.06 + (0.91 * (i + 0.85)) / teeth;
+      edge.push(add(sg * sprayWidth(yN) * 0.78, yN, 0));
+      edge.push(add(sg * sprayWidth(yT), yT, (i % 2 ? 0.02 : -0.02)));
+    }
+    // Two y-monotone chains from the root to the tip, the serrated edge and the midrib, zipped into
+    // triangles in order of height: one sheet with the midrib shared by both halves, no collinear
+    // points dropped, the same triangles for every variant and wear pattern.
+    const outer = [root, ...edge, tip];
+    const inner = [root, ...mids, tip];
+    const y = id => positions[id * 3 + 1];
+    const ax = id => Math.abs(positions[id * 3]);
+    // Counter-clockwise in the right half's (|x|, y) plane.
+    const ccw = (a, b, c) => (ax(b) - ax(a)) * (y(c) - y(a)) - (y(b) - y(a)) * (ax(c) - ax(a)) > 1e-9;
+    const tri = (a, b, c) => {
+      if (a === b || b === c || a === c) return;
+      // Both halves face +z: the right half runs counter-clockwise, the mirrored left half the other way.
+      if (sg > 0) indices.push(a, b, c);
+      else indices.push(a, c, b);
+    };
+    let i = 0, j = 0;
+    while (i < outer.length - 1 || j < inner.length - 1) {
+      const canA = i < outer.length - 1 && (outer[i + 1] === inner[j] || ccw(outer[i], outer[i + 1], inner[j]));
+      const canB = j < inner.length - 1 && (inner[j + 1] === outer[i] || ccw(outer[i], inner[j + 1], inner[j]));
+      // The lower next vertex goes first, unless that triangle would turn over (a notch or tooth
+      // reaching past the midrib's line of sight).
+      const lowerA = j >= inner.length - 1 || (i < outer.length - 1 && y(outer[i + 1]) <= y(inner[j + 1]));
+      if ((lowerA && canA) || !canB) {
+        tri(outer[i], outer[i + 1], inner[j]);
+        i++;
+      } else {
+        tri(outer[i], inner[j + 1], inner[j]);
+        j++;
+      }
+    }
+  }
+  // The whole spray is one blade (the high-poly checks read this).
+  return { ...finalizeTemplate(positions, colors, uvs, indices), bladeIndexCount: indices.length };
+}
+
 function finalizeTemplate(positions, colors, uvs, indices) {
   const geom = new THREE.BufferGeometry();
   geom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
@@ -348,6 +430,8 @@ function finalizeTemplate(positions, colors, uvs, indices) {
 
 function buildTemplate(shape, tier, baseHex, variant, damagePattern, creaseOpt = false) {
   const { creasable, highPoly } = leafTierInfo(tier);
+  // Sprays have their own outline at every tier, high-poly included.
+  if (CONIFER_SHAPES.has(shape)) return makeSprayTemplate(tier, variant, damagePattern);
   if (highPoly) {
     const { positions, colors, uvs, indices, bladeIndexCount } = buildHighPolyLeaf(shape, tier, baseHex, variant, damagePattern);
     return { ...finalizeTemplate(positions, colors, uvs, indices), bladeIndexCount };
@@ -560,7 +644,7 @@ export function trisPerSite(shape, tier, baseHex, crease = false) {
 
 /** Shapes whose blades have a midrib (no fold for ginkgo fans or blossom petals). */
 export function hasMidrib(shape) {
-  return shape !== LeafShape.Ginkgo && shape !== LeafShape.CherryBlossom;
+  return shape !== LeafShape.Ginkgo && shape !== LeafShape.CherryBlossom && !CONIFER_SHAPES.has(shape);
 }
 
 /** Weight of the crown-clump normal blended into each leaf's own normal, per tier. */
@@ -758,6 +842,7 @@ export function buildFoliageGeometry(skeleton, detail = {}) {
   const damage = THREE.MathUtils.clamp(f.damage ?? 0.20, 0, 1);
   const isBlossom = f.shape === LeafShape.CherryBlossom;
   const lobes = skeleton.crown?.lobes ?? [];
+  const coneProfile = skeleton.crown?.profile ?? null;
   const crownCenter = new THREE.Vector3(0, skeleton.crown?.centerY ?? params.height * 0.65, 0);
   const pt = new THREE.Vector3();
   const lobeNorm = new THREE.Vector3();
@@ -796,6 +881,13 @@ export function buildFoliageGeometry(skeleton, detail = {}) {
         (site.origin.y - bestLobe.center.y) / Math.max(0.2, bestLobe.ry) + 0.35,
         (site.origin.z - bestLobe.center.z) / Math.max(0.2, bestLobe.rz),
       );
+      if (lobeNorm.lengthSq() < 1e-5) lobeNorm.set(0, 1, 0);
+      else lobeNorm.normalize();
+    } else if (coneProfile) {
+      // Conifer: the cone's own surface normal, outward and up by the crown's slope there.
+      const r = Math.hypot(site.origin.x, site.origin.z);
+      const slope = Math.max(0.15, coneProfile(site.origin.y) / Math.max(1, params.height - site.origin.y));
+      lobeNorm.set(r > 1e-4 ? site.origin.x / r : 0, slope + 0.35, r > 1e-4 ? site.origin.z / r : 0);
       if (lobeNorm.lengthSq() < 1e-5) lobeNorm.set(0, 1, 0);
       else lobeNorm.normalize();
     } else {

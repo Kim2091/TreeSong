@@ -12,6 +12,10 @@ import {
 } from './foliage.js';
 import { LeafShape } from './species.js';
 import { WOOD_GROUP } from './exposed-wood.js';
+import { isConifer } from './conifer.js';
+
+/** The most of a budget a conifer's wood may take before its thinnest shoots and limbs are dropped. */
+const CONIFER_WOOD_SHARE = 0.3;
 
 /** How pale and matte the leaf underside is, per shape (0 = same as the top). */
 const UNDERSIDE_PALE = {
@@ -20,6 +24,8 @@ const UNDERSIDE_PALE = {
   [LeafShape.Birch]: 0.38,
   [LeafShape.Sycamore]: 0.36,
   [LeafShape.CherryBlossom]: 0,
+  // Spruce needles carry pale stomata lines underneath.
+  [LeafShape.Spruce]: 0.15,
 };
 
 export const LOD_PRESETS = Object.freeze({
@@ -320,7 +326,7 @@ export class TreeSongTree extends THREE.Group {
     const tol = meshTolerance ?? preset?.meshTolerance ?? (t >= 70000 ? 0.010 : t >= 30000 ? 0.028 : 0.065);
     const seg = segmentScale ?? preset?.segmentScale ?? (t >= 70000 ? 1.0 : t >= 30000 ? 0.72 : 0.50);
     const stride = ringStride ?? preset?.ringStride ?? (t >= 70000 ? 1 : t >= 30000 ? 2 : 3);
-    const drop = dropTinyTwigs ?? preset?.dropTinyTwigs ?? (t < 60000);
+    let drop = dropTinyTwigs ?? preset?.dropTinyTwigs ?? (t < 60000);
     const fineWood = {};
     for (const [key, value] of Object.entries({ sdfVoxelScale, weepingTolerance, capTips })) {
       const resolved = value ?? preset?.[key];
@@ -329,13 +335,27 @@ export class TreeSongTree extends THREE.Group {
     const crease = Boolean(midribCrease ?? this.params.foliage.midribCrease);
 
     // Measure exact wood cost for these wood settings.
-    const wood = buildWoodGeometry(this.skeleton, {
+    const woodFor = (extra) => buildWoodGeometry(this.skeleton, {
       meshTolerance: tol,
       segmentScale: seg,
       ringStride: stride,
       dropTinyTwigs: drop,
       ...fineWood,
+      ...extra,
     });
+    let wood = woodFor({});
+    // A conifer's frame (hundreds of limbs, each with a comb of shoots) would take most of a small budget
+    // and leave a bare skeleton: past CONIFER_WOOD_SHARE of the budget, its thinnest shoots and then its
+    // thinner limbs are left to the needle sprays.
+    if (isConifer(this.params) && !preset) {
+      const steps = [{}, { minChainRadius: 0.1 }, { minChainRadius: 0.2 }, { minChainRadius: 0.35 }];
+      for (let i = 0; wood.index.count / 3 > t * CONIFER_WOOD_SHARE && i < steps.length; i++) {
+        wood.dispose();
+        drop = true;
+        if (steps[i].minChainRadius) fineWood.minChainRadius = steps[i].minChainRadius * this.skeleton.trunkBaseRadius;
+        wood = woodFor({});
+      }
+    }
     const woodTris = wood.index.count / 3;
     if (!keepWood) wood.dispose();
 

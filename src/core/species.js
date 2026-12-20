@@ -1,5 +1,5 @@
 /**
- * Botanical species definitions for 12 temperate deciduous trees.
+ * Botanical species definitions: 12 temperate deciduous trees and a conifer.
  * Driven by architectural growth archetypes, 3D space-colonization crown clouds,
  * Leonardo da Vinci pipe-model radii, and real bark/foliage PBR traits.
  */
@@ -16,7 +16,12 @@ export const LeafShape = Object.freeze({
   Willow: 'willow',
   Ash: 'ash',
   Aspen: 'aspen',
+  // Conifer needle spray: one leaf site is a whole spray of needles (see conifer.js).
+  Spruce: 'spruce',
 });
+
+/** Leaf shapes that are needle sprays on a conifer, not single leaves. */
+export const CONIFER_SHAPES = Object.freeze(new Set([LeafShape.Spruce]));
 
 export const BarkPreset = Object.freeze({
   // PolyHaven 4K photogrammetry scans (downsampled cleanly to 1K PBR)
@@ -801,6 +806,78 @@ export const SPECIES = {
       moss: 0.28,
       lichen: 0.32,
       deadSnags: 0.35,
+    },
+  },
+  norway_spruce: {
+    id: 'norway_spruce',
+    name: 'Norway Spruce',
+    latin: 'Picea abies',
+    seed: 47711,
+    height: 24.0,
+    // Conifers: trunkRatio is where the lowest whorl starts (the skirt reaches close to the ground).
+    trunkRatio: 0.03,
+    trunkLean: 0.02,
+    trunkSinuosity: 0.05,
+    buttressFlutes: 5,
+    buttressStrength: 0.30,
+    rootSpread: 1.8,
+    crown: {
+      shape: 'conical',
+      widthRatio: 0.24,
+      // [height fraction, radius / height]: the widest point low, a slight skirt, a narrow spire.
+      profile: [[0, 0.21], [0.08, 0.24], [0.3, 0.19], [0.55, 0.13], [0.8, 0.06], [1, 0]],
+      asymmetry: 0.08,
+    },
+    growth: {
+      forkStyle: 'whorled',
+      stepLength: 0.42,
+      whorlSpacing: 0.034,
+      limbsPerWhorl: [5, 7],
+      limbGap: 0.12,
+      interWhorl: 0.6,
+      limbPitch: [-22, 28],
+      limbSag: 40,
+      tipUpturn: 26,
+      bareInner: 0.16,
+      sideLength: 0.42,
+      sideAngle: 52,
+      sideHang: 58,
+      sidePairs: 0.5,
+      tipRadius: 0.006,
+      pipeExponent: 2.3,
+      baseRadiusScale: 0.95,
+      maxBranchOrder: 3,
+      weepingStrength: 0,
+    },
+    foliage: {
+      shape: LeafShape.Spruce,
+      phyllotaxis: 'spray',
+      // Spray length (m); sprays sit every sprayStep spray lengths along every shoot, a pair each.
+      leafSize: 0.34,
+      leafVariance: 0.18,
+      sprayStep: 0.45,
+      sprayAngle: 48,
+      sprayTilt: 0.5,
+      sprayDroop: 1,
+      leavesPerTip: 0,
+      branchLeafCoverage: 1,
+      baseHex: 0x3f5335,
+      // Evergreen: "autumn" only dulls the needles toward winter green-brown.
+      autumnPalette: [0x3a4a26, 0x46502a, 0x34422a],
+      autumnMix: 0,
+      sssHex: 0x5d7a35,
+      damage: 0.06,
+    },
+    bark: {
+      preset: BarkPreset.Platanus,
+      tint: 0xd6ccc4,
+      uvScale: { x: 1.4, y: 1.0 },
+      burls: 0.15,
+      damage: 0.20,
+      weathering: 0.55,
+      moss: 0.35,
+      lichen: 0.55,
+      deadSnags: 0.85,
     },
   },
 };
