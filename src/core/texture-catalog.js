@@ -117,7 +117,7 @@ export const FOLIAGE_COLOR_MEAN = {
   willow: [0.0856, 0.1657, 0.0404],
   ash: [0.0751, 0.1570, 0.0334],
   aspen: [0.1048, 0.2042, 0.0360],
-  spruce: [0.0495, 0.0853, 0.0357],
+  spruce: [0.0670, 0.0817, 0.0339],
 };
 
 export function getBundledBarkUrls(preset, basePrefix = './textures/bark') {

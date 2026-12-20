@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import * as THREE from 'three';
 import { SPECIES, SPECIES_LIST, LeafShape, CONIFER_SHAPES } from '../src/core/species.js';
 import { TreeSongTree, LOD_PRESETS, REALTIME_LOD_KEYS } from '../src/core/tree.js';
-import { getLeafTemplates } from '../src/core/foliage.js';
+import { getLeafTemplates, NEEDLE_STATIONS, NEEDLE_LENGTH, needleTrisPerSegment } from '../src/core/foliage.js';
 import { isConifer, coniferCrown } from '../src/core/conifer.js';
 import { buildRemixAsset, remixTextureSet } from '../src/export/remix.js';
 import { createNodeRemixTextureProvider } from '../src/cli/remix-images.js';
@@ -64,7 +64,7 @@ test('Norway spruce is a conifer: whorled frame, grounded leader, no floating sh
     assert.ok(d < 0.002, `shoot chain ${ch.id} floats ${d.toFixed(4)} m from its parent`);
   }
   assert.ok(chains.length > 500, `a spruce has many limbs and shoots (${chains.length} chains)`);
-  assert.ok(tree.skeleton.leafSites.length > 5000, `needle sprays along every shoot (${tree.skeleton.leafSites.length})`);
+  assert.ok(tree.skeleton.leafSites.length > 2500, `needled segments along every shoot (${tree.skeleton.leafSites.length})`);
 
   let prev = Infinity;
   for (const key of REALTIME_LOD_KEYS) {
@@ -90,7 +90,7 @@ test('a conifer crown follows crown.profile, skirt included', () => {
   assert.ok(Math.abs(crown.profile(0.5 * H) - 0.18 * H) < 1e-6);
   assert.equal(crown.profile(H), 0);
 
-  // remixLite keeps most sprays at their own size (lighter presets enlarge them to close the crown)
+  // remixLite keeps every shoot segment at its own size
   const { foliage } = tree.buildGeometries(LOD_PRESETS.remixLite);
   const pos = foliage.attributes.position.array;
   const bands = [[0.04, 0.12], [0.2, 0.3], [0.45, 0.55], [0.7, 0.8]];
@@ -114,22 +114,68 @@ test('a conifer crown follows crown.profile, skirt included', () => {
   tree.dispose();
 });
 
-test('needle sprays are opaque geometry at every tier', () => {
+test('conifer shoots are single needle triangles, opaque, round the top and sides of the shoot', () => {
   const tree = new TreeSongTree('norway_spruce');
   tree.rebuild(LOD_PRESETS.lod1);
   assert.equal(tree.foliageMaterial.transparent, false);
   assert.equal(tree.foliageMaterial.alphaTest, 0);
+  const e1 = new THREE.Vector3(), e2 = new THREE.Vector3(), n = new THREE.Vector3();
   for (const tier of ['ultra', 'high', 'hero', 'mid', 'far']) {
-    for (const tpl of getLeafTemplates(LeafShape.Spruce, tier, 0x3f5335, -1)) {
-      const tris = tpl.indices.length / 3;
-      assert.ok(tris >= 8, `${tier}: ${tris} triangles is too coarse for a serrated spray`);
-      assert.equal(tpl.positions.length, tpl.normals.length);
-      // the spray faces +z (the leaf frame's normal) on the whole
-      let nz = 0;
-      for (let i = 2; i < tpl.normals.length; i += 3) nz += tpl.normals[i];
-      assert.ok(nz / (tpl.normals.length / 3) > 0.7, `${tier}: spray normals face +z`);
+    for (const stations of [undefined, 1, 6]) {
+      for (const tpl of getLeafTemplates(LeafShape.Spruce, tier, 0x464d31, -1, false, stations)) {
+        const want = stations ?? NEEDLE_STATIONS[tier];
+        assert.equal(tpl.indices.length / 3, needleTrisPerSegment(want), `${tier}/${want}: triangles`);
+        assert.equal(tpl.needleCount, want * 5);
+        assert.ok(tpl.uvs.every(x => x >= 0 && x <= 1), 'UVs inside the palette');
+        const p = tpl.positions;
+        let tipZ = 0;
+        for (let t = 0; t < tpl.needleCount; t++) {
+          const [a, b, c] = tpl.indices.slice(t * 3, t * 3 + 3);
+          // a needle: a narrow triangle about NEEDLE_LENGTH long, its front toward its normal
+          const tip = [a, b, c].reduce((m, i) => (p[i * 3 + 1] > p[m * 3 + 1] ? i : m), a);
+          e1.set(p[b * 3] - p[a * 3], p[b * 3 + 1] - p[a * 3 + 1], p[b * 3 + 2] - p[a * 3 + 2]);
+          e2.set(p[c * 3] - p[a * 3], p[c * 3 + 1] - p[a * 3 + 1], p[c * 3 + 2] - p[a * 3 + 2]);
+          const area = e1.clone().cross(e2);
+          n.fromArray(tpl.normals, a * 3);
+          assert.ok(area.dot(n) > 0, `${tier}: needle ${t} faces away from its normal`);
+          const len = Math.max(e1.length(), e2.length());
+          assert.ok(len > NEEDLE_LENGTH * 0.6 && len < NEEDLE_LENGTH * 1.25, `${tier}: needle ${t} is ${len.toFixed(3)} long`);
+          assert.ok(area.length() / 2 < len * NEEDLE_LENGTH * 0.15, `${tier}: needle ${t} is a strip, not a card`);
+          // bare underneath: the side ranks may dip a little, no needle points down from the underside
+          assert.ok(p[tip * 3 + 2] > -0.5 * NEEDLE_LENGTH, `${tier}: needle ${t} hangs under the shoot`);
+          tipZ += p[tip * 3 + 2];
+          // v: the root darker than the tip
+          assert.ok(tpl.uvs[tip * 2 + 1] >= Math.min(tpl.uvs[a * 2 + 1], tpl.uvs[b * 2 + 1], tpl.uvs[c * 2 + 1]));
+        }
+        assert.ok(tipZ / tpl.needleCount > 0.2 * NEEDLE_LENGTH, `${tier}: the needles cover the top of the shoot`);
+      }
     }
   }
+  tree.dispose();
+});
+
+test('a conifer spends its budget on needle rings and keeps every shoot segment', () => {
+  const tree = new TreeSongTree('norway_spruce');
+  tree.grow();
+  const sites = tree.skeleton.leafSites.length;
+  const rich = tree.fitBudget(240000, { leafTier: 'hero' });
+  const lean = tree.fitBudget(120000, { leafTier: 'hero' });
+  assert.equal(rich.maxLeafSites, sites, 'a big budget keeps every segment');
+  assert.equal(lean.maxLeafSites, sites, 'a smaller one too');
+  assert.ok(rich.needleStations > lean.needleStations, `${rich.needleStations} rings against ${lean.needleStations}`);
+  const { stats } = { stats: tree.rebuild({ ...LOD_PRESETS.remixLite, targetTris: 120000 }) };
+  assert.ok(stats.totalTris <= 120000 * 1.02 && stats.totalTris > 120000 * 0.8, `${stats.totalTris} triangles for 120k`);
+  // segments tile the shoots: their lengths add up to at least the shoot length outside the bare limb bases
+  // (short shoots get one whole segment, so a little more)
+  let shootLength = 0;
+  for (const ch of tree.skeleton.chains) {
+    if (ch.isRoot || ch.isSnag || ch.isTrunk) continue;
+    shootLength += ch.length * (ch.order <= 1 ? 0.65 : 1);
+  }
+  const covered = tree.skeleton.leafSites.reduce((sum, s) => sum + s.size, 0);
+  assert.ok(covered > shootLength * 0.95 && covered < shootLength * 1.6, `${covered.toFixed(1)} m of ${shootLength.toFixed(1)} m`);
+  const sizes = new Set(tree.skeleton.leafSites.map(site => site.size));
+  assert.equal(sizes.size, 1, 'every segment (so every needle) has the same length');
   tree.dispose();
 });
 
@@ -175,6 +221,22 @@ test('foliage.remixTint re-tints the exported leaf atlas', async () => {
       const want = plain[k] * grey[c] / base[c];
       assert.ok(Math.abs(tinted[k] / want - 1) < 0.12, `channel ${c}: ${tinted[k]} vs ${want}`);
     }
+  } finally {
+    delete SPECIES[id];
+  }
+});
+
+test('the sunlit leaf tile: only lighter on a conifer, foliage.remixSunTint sets it for any species', async () => {
+  const provider = createNodeRemixTextureProvider(path.join(PUBLIC_DIR, 'textures'));
+  const ratio = (a, b) => a.map((v, k) => v / b[k]);
+  const spruce = ratio(await tileMean(provider, 'leaf_norway_spruce_albedo.dds', 1), await tileMean(provider, 'leaf_norway_spruce_albedo.dds', 0));
+  for (const r of spruce) assert.ok(Math.abs(r / spruce[1] - 1) < 0.05, `spruce sunlit tile keeps the hue ${spruce}`);
+  assert.ok(spruce[1] > 1.03, `spruce sunlit tile is lighter ${spruce}`);
+  const id = 'test_sun_oak';
+  SPECIES[id] = { ...structuredClone(SPECIES.white_oak), id, foliage: { ...SPECIES.white_oak.foliage, remixSunTint: [1, 1, 1] } };
+  try {
+    const oak = ratio(await tileMean(provider, `leaf_${id}_albedo.dds`, 1), await tileMean(provider, `leaf_${id}_albedo.dds`, 0));
+    for (const r of oak) assert.ok(Math.abs(r - 1) < 0.05, `remixSunTint [1, 1, 1]: tile 1 equals tile 0 ${oak}`);
   } finally {
     delete SPECIES[id];
   }

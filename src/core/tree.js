@@ -9,13 +9,14 @@ import { generateTreeSkeleton } from './growth.js';
 import { buildWoodGeometry } from './wood-mesh.js';
 import {
   buildFoliageGeometry, innerLeafTier, isInnerVolumeSite, selectLeafSites, trisPerSite, hasMidrib, CANOPY_NORMAL_BLEND,
+  MAX_NEEDLE_STATIONS, needleTrisPerSegment,
 } from './foliage.js';
 import { LeafShape } from './species.js';
 import { WOOD_GROUP } from './exposed-wood.js';
 import { isConifer } from './conifer.js';
 
 /** The most of a budget a conifer's wood may take before its thinnest shoots and limbs are dropped. */
-const CONIFER_WOOD_SHARE = 0.3;
+const CONIFER_WOOD_SHARE = 0.22;
 
 /** How pale and matte the leaf underside is, per shape (0 = same as the top). */
 const UNDERSIDE_PALE = {
@@ -346,7 +347,7 @@ export class TreeSongTree extends THREE.Group {
     let wood = woodFor({});
     // A conifer's frame (hundreds of limbs, each with a comb of shoots) would take most of a small budget
     // and leave a bare skeleton: past CONIFER_WOOD_SHARE of the budget, its thinnest shoots and then its
-    // thinner limbs are left to the needle sprays.
+    // thinner limbs are left to the needles.
     if (isConifer(this.params) && !preset) {
       const steps = [{}, { minChainRadius: 0.1 }, { minChainRadius: 0.2 }, { minChainRadius: 0.35 }];
       for (let i = 0; wood.index.count / 3 > t * CONIFER_WOOD_SHARE && i < steps.length; i++) {
@@ -361,13 +362,21 @@ export class TreeSongTree extends THREE.Group {
 
     const shape = this.params.foliage.shape;
     const baseHex = this.params.foliage.baseHex;
-    const perSiteOuter = trisPerSite(shape, tier, baseHex, crease);
-    const perSiteInner = innerTier !== tier ? trisPerSite(shape, innerTier, baseHex) : perSiteOuter;
     const totalSites = this.skeleton.leafSites.length;
+    // Conifers keep every shoot segment and set the needle rings per segment from the budget (as dense as
+    // fits, like a real shoot); only past one ring a segment do they thin the segments.
+    let needleStations;
+    if (isConifer(this.params)) {
+      const per = Math.max(0, t - woodTris) / Math.max(1, totalSites);
+      needleStations = 1;
+      while (needleStations < MAX_NEEDLE_STATIONS && needleTrisPerSegment(needleStations + 1) <= per) needleStations++;
+    }
+    const perSiteOuter = trisPerSite(shape, tier, baseHex, crease, needleStations);
+    const perSiteInner = innerTier !== tier && !needleStations ? trisPerSite(shape, innerTier, baseHex) : perSiteOuter;
     const remaining = Math.max(perSiteOuter, t - woodTris);
     let maxLeafSites = Math.min(totalSites, Math.max(1, Math.floor(remaining / perSiteOuter)));
 
-    if (innerTier !== tier && perSiteInner < perSiteOuter) {
+    if (innerTier !== tier && perSiteInner < perSiteOuter && !needleStations) {
       // Exact two-tier outer-shell / inner-volume budget fit!
       const keepGroups = this.params.foliage.phyllotaxis === 'opposite' || this.params.foliage.phyllotaxis === 'cluster';
       for (let pass = 0; pass < 2; pass++) {
@@ -423,7 +432,8 @@ export class TreeSongTree extends THREE.Group {
       midribCrease: crease,
       ...fineWood,
       maxLeafSites,
-      leafScale,
+      leafScale: needleStations ? Math.min(1.5, leafScale) : leafScale,
+      ...(needleStations ? { needleStations } : {}),
       targetTris: t,
       _woodGeom: keepWood ? wood : undefined,
     };

@@ -10,6 +10,7 @@
 import * as THREE from 'three';
 import { LeafShape, CONIFER_SHAPES } from './species.js';
 import { buildHighPolyLeaf } from './leaf-highpoly.js';
+import { RNG } from './rng.js';
 
 /**
  * Every leaf tier:
@@ -332,86 +333,114 @@ function makeGinkgoTemplate(tier, baseHex, variant, damagePattern) {
   return finalizeTemplate(positions, colors, uvs, indices);
 }
 
-// Needle sprays (conifers): teeth per side and midrib points per tier. The outline is serrated (the needle
-// tips of the spray's side shoots), the spray is folded along its shoot like a low roof, and the map
-// (scripts/make_conifer_maps.py) holds the needles.
-const SPRAY_DETAIL = {
-  ultra: { teeth: 24, midrib: 10 },
-  high: { teeth: 12, midrib: 5 },
-  hero: { teeth: 5, midrib: 2 },
-  mid: { teeth: 3, midrib: 1 },
-  far: { teeth: 2, midrib: 1 },
-};
-const SPRAY_MAX_W = 0.17;
+// Conifer shoots: every leaf site is one segment of a shoot (two needle lengths long) clothed in single
+// needle triangles, five ranks round its top and sides (Norway spruce shoots are bare underneath), plus a
+// thin three-sided core, the dense needle bases round the twig. Fine strips that read as a soft mass from
+// afar and as needles up close; no cards, nothing cut out.
+/** Needle stations (rings of NEEDLE_RANKS needles) per segment at each tier, unless the budget sets them. */
+export const NEEDLE_STATIONS = Object.freeze({ ultra: 12, high: 8, hero: 4, mid: 2, far: 1 });
+export const MAX_NEEDLE_STATIONS = 16;
+// Roll round the shoot from its left side over the top to its right side (0 left, pi / 2 up, pi right).
+const NEEDLE_RANKS = [0, 0.85, 1.6, 2.3, Math.PI];
+/** Needle length in segment units: a segment is two needle lengths. */
+export const NEEDLE_LENGTH = 0.5;
+const NEEDLE_WIDTH = 0.17 * NEEDLE_LENGTH;
+// With one or two rings a segment (the light presets, seen from afar) the needles are wider, to keep the
+// crown closed.
+const NEEDLE_WIDTH_SPARSE = 0.24 * NEEDLE_LENGTH;
+const NEEDLE_CORE = 0.16 * NEEDLE_LENGTH;
+const CORE_SIDES = 3;
 
-/** Half-width envelope of a spray at axial position y: narrow at the base, widest past the middle. */
-function sprayWidth(y) {
-  return SPRAY_MAX_W * Math.pow(Math.sin(Math.PI * Math.min(1, Math.max(0, y)) ** 0.85), 0.8);
+// Sparse segments (one or two rings, the light presets seen from afar) leave out the core: its triangles
+// go to more needles instead.
+const coreSides = stations => (stations <= 2 ? 0 : CORE_SIDES);
+
+/** Triangles of one conifer shoot segment with `stations` needle rings. */
+export function needleTrisPerSegment(stations) {
+  return stations * NEEDLE_RANKS.length + coreSides(stations) * 2;
 }
 
-function makeSprayTemplate(tier, variant, damagePattern) {
-  const { teeth, midrib } = SPRAY_DETAIL[tier];
-  const positions = [], colors = [], uvs = [], indices = [];
-  const fold = 0.45;          // edge drop per unit of half-width (the roof)
-  const arch = 0.05;
-  const droop = 0.07 + 0.03 * variant;
-  // A worn spray has a few dry, browned needles at its tip.
-  const dry = damagePattern >= 0 ? 0.35 + 0.1 * (damagePattern % 4) : 0;
-  const add = (x, y, zLift = 0) => {
-    const z = -fold * Math.abs(x) + arch * Math.sin(Math.PI * y) - droop * y * y + zLift + variant * 0.03 * x * y;
-    positions.push(x + variant * 0.02 * y * y, y, z);
-    uvs.push(0.5 + (x / (2 * SPRAY_MAX_W)) * 0.94, y);
-    const tone = 0.86 + 0.2 * y;
-    const d = dry * Math.max(0, (y - 0.6) / 0.4);
-    colors.push(tone * (1 + 0.7 * d), tone * (1 - 0.35 * d), tone * (1 - 0.45 * d));
+/**
+ * One shoot segment along +y (0 to 1), its top toward +z. UVs address a needle palette (see
+ * scripts/make_conifer_maps.py): u picks a colour column, v the tone, darker at the needle root than at
+ * its tip; buildFoliageGeometry shifts v per segment (outer and younger shoots lighter).
+ */
+function makeNeedleTemplate(stations, variant, damagePattern) {
+  const rng = new RNG(0x51ee + stations * 977 + Math.round((variant + 1) * 8) * 131 + (damagePattern + 1) * 7919);
+  const positions = [], normals = [], colors = [], uvs = [], indices = [];
+  // A worn segment has a few dry needles hanging down (their colour comes from the atlas tile).
+  const dry = damagePattern >= 0 ? 0.25 + 0.05 * (damagePattern % 4) : 0;
+  const v3 = (x, y, z) => new THREE.Vector3(x, y, z);
+  const vert = (p, n, u, v) => {
+    positions.push(p.x, p.y, p.z);
+    normals.push(n.x, n.y, n.z);
+    colors.push(1, 1, 1);
+    uvs.push(u, Math.min(0.98, Math.max(0.02, v)));
     return positions.length / 3 - 1;
   };
-  const root = add(0, 0);
-  const tip = add(0, 1, 0);
-  const mids = [];
-  for (let k = 1; k <= midrib; k++) mids.push(add(0, k / (midrib + 1), 0.012));
-  for (const sg of [1, -1]) {
-    // Edge: a notch then a tooth, `teeth` times, between y = 0.06 and 0.97.
-    const edge = [];
-    for (let i = 0; i < teeth; i++) {
-      const yN = 0.06 + (0.91 * (i + 0.15)) / teeth;
-      const yT = 0.06 + (0.91 * (i + 0.85)) / teeth;
-      edge.push(add(sg * sprayWidth(yN) * 0.78, yN, 0));
-      edge.push(add(sg * sprayWidth(yT), yT, (i % 2 ? 0.02 : -0.02)));
-    }
-    // Two y-monotone chains from the root to the tip, the serrated edge and the midrib, zipped into
-    // triangles in order of height: one sheet with the midrib shared by both halves, no collinear
-    // points dropped, the same triangles for every variant and wear pattern.
-    const outer = [root, ...edge, tip];
-    const inner = [root, ...mids, tip];
-    const y = id => positions[id * 3 + 1];
-    const ax = id => Math.abs(positions[id * 3]);
-    // Counter-clockwise in the right half's (|x|, y) plane.
-    const ccw = (a, b, c) => (ax(b) - ax(a)) * (y(c) - y(a)) - (y(b) - y(a)) * (ax(c) - ax(a)) > 1e-9;
-    const tri = (a, b, c) => {
-      if (a === b || b === c || a === c) return;
-      // Both halves face +z: the right half runs counter-clockwise, the mirrored left half the other way.
-      if (sg > 0) indices.push(a, b, c);
+  const e1 = new THREE.Vector3();
+  const e2 = new THREE.Vector3();
+  for (let i = 0; i < stations; i++) {
+    const y = (i + rng.range(0.25, 0.75)) / stations;
+    for (const rank of NEEDLE_RANKS) {
+      const roll = rank + rng.gaussian() * 0.22;
+      const radial = v3(-Math.cos(roll), 0, Math.sin(roll));
+      const fwd = rng.range(0.85, 1.2);
+      const dir = v3(0, Math.cos(fwd), 0).addScaledVector(radial, Math.sin(fwd));
+      dir.z -= 0.08 + (rng.next() < dry ? 0.35 : 0);
+      dir.normalize();
+      const len = NEEDLE_LENGTH * rng.range(0.8, 1.1);
+      const root = v3(0, y, 0).addScaledVector(radial, NEEDLE_CORE * 0.7);
+      const width = stations <= 2 ? NEEDLE_WIDTH_SPARSE : NEEDLE_WIDTH;
+      const side = new THREE.Vector3().crossVectors(dir, radial).normalize().multiplyScalar(width * 0.5);
+      const p0 = root.clone().sub(side);
+      const p1 = root.clone().add(side);
+      const tip = root.clone().addScaledVector(dir, len);
+      // A soft normal: the needle's way out from the shoot and a little up, not its thin face.
+      const n = radial.clone().multiplyScalar(0.8).add(v3(0, 0, 0.35)).normalize();
+      const u = rng.range(0.04, 0.96);
+      const tone = 0.34 + 0.1 * y + rng.gaussian() * 0.04;
+      const a = vert(p0, n, u, tone - 0.06);
+      const b = vert(p1, n, u, tone - 0.06);
+      const c = vert(tip, n, u, tone + 0.1);
+      // Wind the front face toward the normal.
+      e1.subVectors(p1, p0).cross(e2.subVectors(tip, p0));
+      if (e1.dot(n) >= 0) indices.push(a, b, c);
       else indices.push(a, c, b);
-    };
-    let i = 0, j = 0;
-    while (i < outer.length - 1 || j < inner.length - 1) {
-      const canA = i < outer.length - 1 && (outer[i + 1] === inner[j] || ccw(outer[i], outer[i + 1], inner[j]));
-      const canB = j < inner.length - 1 && (inner[j + 1] === outer[i] || ccw(outer[i], inner[j + 1], inner[j]));
-      // The lower next vertex goes first, unless that triangle would turn over (a notch or tooth
-      // reaching past the midrib's line of sight).
-      const lowerA = j >= inner.length - 1 || (i < outer.length - 1 && y(outer[i + 1]) <= y(inner[j + 1]));
-      if ((lowerA && canA) || !canB) {
-        tri(outer[i], outer[i + 1], inner[j]);
-        i++;
-      } else {
-        tri(outer[i], inner[j + 1], inner[j]);
-        j++;
-      }
     }
   }
-  // The whole spray is one blade (the high-poly checks read this).
-  return { ...finalizeTemplate(positions, colors, uvs, indices), bladeIndexCount: indices.length };
+  // The core: a thin prism through the segment, open at both ends (the next segment carries on).
+  const sides = coreSides(stations);
+  const ring = [];
+  const u = rng.range(0.1, 0.9);
+  for (let k = 0; k < sides; k++) {
+    const ang = Math.PI / 2 + (k * 2 * Math.PI) / CORE_SIDES;
+    const n = v3(Math.cos(ang), 0, Math.sin(ang));
+    ring.push([
+      vert(v3(n.x * NEEDLE_CORE, 0, n.z * NEEDLE_CORE), n, u, 0.22),
+      vert(v3(n.x * NEEDLE_CORE * 0.8, 1, n.z * NEEDLE_CORE * 0.8), n, u, 0.26),
+    ]);
+  }
+  for (let k = 0; k < sides; k++) {
+    const [a0, a1] = ring[k];
+    const [b0, b1] = ring[(k + 1) % sides];
+    e1.fromArray(positions, a0 * 3);
+    e2.fromArray(positions, b0 * 3);
+    // Outward faces: check the winding against the side's own normal.
+    const mid = e1.clone().add(e2).multiplyScalar(0.5);
+    const pa1 = new THREE.Vector3().fromArray(positions, a1 * 3);
+    const fn = new THREE.Vector3().subVectors(pa1, e1).cross(new THREE.Vector3().subVectors(e2, e1));
+    if (fn.dot(mid) >= 0) indices.push(a0, a1, b0, b0, a1, b1);
+    else indices.push(a0, b0, a1, b0, b1, a1);
+  }
+  return {
+    positions: Float32Array.from(positions),
+    normals: Float32Array.from(normals),
+    colors: Float32Array.from(colors),
+    uvs: Float32Array.from(uvs),
+    indices: Uint16Array.from(indices),
+    needleCount: stations * NEEDLE_RANKS.length,
+  };
 }
 
 function finalizeTemplate(positions, colors, uvs, indices) {
@@ -428,10 +457,10 @@ function finalizeTemplate(positions, colors, uvs, indices) {
   };
 }
 
-function buildTemplate(shape, tier, baseHex, variant, damagePattern, creaseOpt = false) {
+function buildTemplate(shape, tier, baseHex, variant, damagePattern, creaseOpt = false, stations = undefined) {
   const { creasable, highPoly } = leafTierInfo(tier);
-  // Sprays have their own outline at every tier, high-poly included.
-  if (CONIFER_SHAPES.has(shape)) return makeSprayTemplate(tier, variant, damagePattern);
+  // Conifer shoots are needles at every tier, high-poly included; the tier only sets how many.
+  if (CONIFER_SHAPES.has(shape)) return makeNeedleTemplate(stations ?? NEEDLE_STATIONS[tier], variant, damagePattern);
   if (highPoly) {
     const { positions, colors, uvs, indices, bladeIndexCount } = buildHighPolyLeaf(shape, tier, baseHex, variant, damagePattern);
     return { ...finalizeTemplate(positions, colors, uvs, indices), bladeIndexCount };
@@ -627,19 +656,26 @@ function buildTemplate(shape, tier, baseHex, variant, damagePattern, creaseOpt =
 
 const templateCache = new Map();
 
-export function getLeafTemplates(shape, tier, baseHex, damagePattern = -1, crease = false) {
+/**
+ * The five pose variants of a leaf template. `stations` (conifer shapes only): needle rings per shoot
+ * segment, 1 to MAX_NEEDLE_STATIONS; by default the tier's NEEDLE_STATIONS.
+ */
+export function getLeafTemplates(shape, tier, baseHex, damagePattern = -1, crease = false, stations = undefined) {
   const { creasable, highPoly } = leafTierInfo(tier);
+  const needles = CONIFER_SHAPES.has(shape)
+    ? Math.max(1, Math.min(MAX_NEEDLE_STATIONS, Math.round(stations ?? NEEDLE_STATIONS[tier])))
+    : undefined;
   // Of the high-poly templates only the blossom uses the base color.
   const colorKey = highPoly && shape !== LeafShape.CherryBlossom ? '' : baseHex;
-  const key = `${shape}/${tier}/${colorKey}/${damagePattern}/${crease && creasable ? 'c' : ''}`;
+  const key = `${shape}/${tier}/${colorKey}/${damagePattern}/${crease && creasable ? 'c' : ''}/${needles ?? ''}`;
   if (!templateCache.has(key)) {
-    templateCache.set(key, [-1, -0.5, 0, 0.5, 1].map(v => buildTemplate(shape, tier, baseHex, v, damagePattern, crease)));
+    templateCache.set(key, [-1, -0.5, 0, 0.5, 1].map(v => buildTemplate(shape, tier, baseHex, v, damagePattern, crease, needles)));
   }
   return templateCache.get(key);
 }
 
-export function trisPerSite(shape, tier, baseHex, crease = false) {
-  return getLeafTemplates(shape, tier, baseHex, -1, crease)[0].indices.length / 3;
+export function trisPerSite(shape, tier, baseHex, crease = false, stations = undefined) {
+  return getLeafTemplates(shape, tier, baseHex, -1, crease, stations)[0].indices.length / 3;
 }
 
 /** Shapes whose blades have a midrib (no fold for ginkgo fans or blossom petals). */
@@ -796,14 +832,18 @@ export function buildFoliageGeometry(skeleton, detail = {}) {
   const leafScale = detail.leafScale ?? 1.0;
   const maxSites = detail.maxLeafSites ?? leafSites.length;
   const keepGroups = f.phyllotaxis === 'opposite' || f.phyllotaxis === 'cluster';
-  const { inner: innerTier, creasable } = leafTierInfo(tier);
+  const conifer = CONIFER_SHAPES.has(f.shape);
+  // Conifer shoots use one template everywhere: the budget sets their needle rings instead.
+  const innerTier = conifer ? tier : leafTierInfo(tier).inner;
+  const { creasable } = leafTierInfo(tier);
   const crease = Boolean(detail.midribCrease ?? f.midribCrease) && creasable;
+  const stations = conifer ? detail.needleStations : undefined;
 
   const selected = maxSites < leafSites.length
     ? selectLeafSites(leafSites, maxSites, keepGroups)
     : leafSites;
 
-  const outerOriginals = getLeafTemplates(f.shape, tier, f.baseHex, -1, crease);
+  const outerOriginals = getLeafTemplates(f.shape, tier, f.baseHex, -1, crease, stations);
   const innerOriginals = innerTier !== tier ? getLeafTemplates(f.shape, innerTier, f.baseHex, -1) : outerOriginals;
   const outerVerts = outerOriginals[0].positions.length / 3;
   const outerIdx = outerOriginals[0].indices.length;
@@ -816,7 +856,7 @@ export function buildFoliageGeometry(skeleton, detail = {}) {
   let totalIdx = 0;
   const siteIsInner = new Uint8Array(count);
   for (let k = 0; k < count; k++) {
-    const inner = isInnerVolumeSite(selected[k], tier);
+    const inner = !conifer && isInnerVolumeSite(selected[k], tier);
     siteIsInner[k] = inner ? 1 : 0;
     totalVerts += inner ? innerVerts : outerVerts;
     totalIdx += inner ? innerIdx : outerIdx;
@@ -905,7 +945,7 @@ export function buildFoliageGeometry(skeleton, detail = {}) {
       h ^= h >>> 13;
       if ((h & 0xffff) < damage * 65536) {
         const pat = h >>> 28;
-        if (!wornCache.has(pat)) wornCache.set(pat, getLeafTemplates(f.shape, siteTier, f.baseHex, pat, crease && !isInner));
+        if (!wornCache.has(pat)) wornCache.set(pat, getLeafTemplates(f.shape, siteTier, f.baseHex, pat, crease && !isInner, stations));
         tpl = wornCache.get(pat)[pose];
         worn = true;
       }
@@ -952,7 +992,8 @@ export function buildFoliageGeometry(skeleton, detail = {}) {
     // shade leaves deeper inside a tree crown grow broader & larger to harvest dappled light!):
     const innerDepth = THREE.MathUtils.smoothstep(site.canopyDepth, 0.24, 0.78);
     const coreExtra = site.isInnerCrown ? 0.24 : 0.0;
-    const innerVolumeBoost = 1.0 + (isBlossom ? 0.56 : 0.85) * Math.min(1, innerDepth + coreExtra);
+    // Conifer segments tile their shoots end to end, so they keep their length.
+    const innerVolumeBoost = conifer ? 1.0 : 1.0 + (isBlossom ? 0.56 : 0.85) * Math.min(1, innerDepth + coreExtra);
     const size = site.size * leafScale * 1.05 * innerVolumeBoost;
 
     const vCount = tpl.positions.length / 3;
@@ -975,6 +1016,13 @@ export function buildFoliageGeometry(skeleton, detail = {}) {
       flex[vStart + j] = tpl.positions[s3 + 1] * size;
     }
     uvs.set(tpl.uvs, vStart * 2);
+    if (site.needleTone !== undefined) {
+      // Needle palette: the site's tone moves every v (outer and young shoots lighter).
+      for (let j = 0; j < vCount; j++) {
+        const iv = (vStart + j) * 2 + 1;
+        uvs[iv] = THREE.MathUtils.clamp(uvs[iv] + site.needleTone, 0.02, 0.98);
+      }
+    }
     leafTile.fill(tile, vStart, vStart + vCount);
     for (let j = 0; j < iCount; j++) {
       indices[iStart + j] = vStart + tpl.indices[j];

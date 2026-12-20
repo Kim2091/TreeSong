@@ -1,11 +1,11 @@
 /**
  * TreeSong conifers: an excurrent leader with whorls of limbs, side shoots along every limb, and
- * needle sprays as leaf sites.
+ * needled shoot segments as leaf sites.
  *
  * Space colonization grows broadleaf crowns well but not the strict whorled frame of a spruce, so a
  * conifer's branches are laid out directly here and then go through the same pipe model, chains, roots,
- * snags and wood mesher as every other tree (growth.js). Its foliage is the spray template of
- * foliage.js: opaque geometry with a serrated outline, one spray per leaf site.
+ * snags and wood mesher as every other tree (growth.js). Its foliage is the needle template of
+ * foliage.js: single opaque needle triangles round a thin core, one shoot segment per leaf site.
  *
  * Crown shape: `crown.profile` lists [height fraction, radius / height] points (the widest point, a skirt
  * reaching the ground, a narrow spire), so a crown can follow a measured silhouette. Without it the crown is
@@ -18,7 +18,7 @@ const UP = new THREE.Vector3(0, 1, 0);
 const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5));
 const DEG = Math.PI / 180;
 
-/** Whether these tree parameters describe a conifer (whorled frame and needle sprays). */
+/** Whether these tree parameters describe a conifer (whorled frame and needled shoots). */
 export function isConifer(params) {
   return params?.growth?.forkStyle === 'whorled';
 }
@@ -147,10 +147,10 @@ function growLimb({ params, rng, addNode, host, az, t, profile, k, ground, step 
   }
   horiz = Math.max(0.3, horiz);
   const y0 = host.pos.y;
-  // The needle sprays stick out past the shoot tips by about a spray length: the profile is the outline
-  // of the needles, so the limb stops that much short of it (never below half its reach).
-  const spray = (params.foliage?.leafSize ?? 0) * 0.9;
-  const target = y => { const r = profile(y) * k; return Math.max(r * 0.5, r - spray); };
+  // The needles stick out past the shoot tips by about a needle length (half a leaf segment): the profile is
+  // the outline of the needles, so the limb stops that much short of it (never below half its reach).
+  const needle = (params.foliage?.leafSize ?? 0) * 0.5;
+  const target = y => { const r = profile(y) * k; return Math.max(r * 0.5, r - needle); };
   let reach = target(y0);
   for (let i = 0; i < 3; i++) {
     const tipY = Math.max(ground, y0 + rise * (reach / horiz));
@@ -223,83 +223,71 @@ function growLimb({ params, rng, addNode, host, az, t, profile, k, ground, step 
 }
 
 /**
- * Needle-spray leaf sites along every limb and shoot: pairs of sprays leaving the shoot forward at
- * `foliage.sprayAngle` degrees, alternately tilted up and down round the shoot (a bottlebrush, not a flat
- * frond), one spray along each shoot tip. `makeLeafQuat(axis, roll)` is growth.js' leaf frame.
+ * Needle leaf sites: every shoot is cut into segments about `foliage.leafSize` long (two needle lengths),
+ * each one a site whose template (foliage.js, makeNeedleTemplate) clothes it in needles. Every site is
+ * `leafSize` long, so all needles have the same length: a shoot shorter than that gets one site that
+ * reaches a little past its tip, a longer one sites spread evenly along it. The segment's top
+ * faces up, so the shoots are bare underneath like a Norway spruce's. Limbs carry needles on their outer
+ * part only; their side shoots cover the rest. `site.needleTone` shifts the needle palette: outer shoots
+ * and the young growth toward a shoot's tip are lighter, the inner crown darker.
+ * `makeLeafQuat(axis, roll)` is growth.js' leaf frame.
  */
 export function coniferLeafSites({ params, chains, crown, rng, makeLeafQuat }) {
   const f = params.foliage;
   const H = params.height;
   const density = Number.isFinite(f.density) ? THREE.MathUtils.clamp(f.density, 0.5, 2.5) : 1;
-  const spacing = f.leafSize * (f.sprayStep ?? 0.45) / density;
-  const spread = (f.sprayAngle ?? 48) * DEG;
+  const segment = f.leafSize / density;
   const { crownBase, crownHeight, profile } = crown;
   const sites = [];
-  const tmp = new THREE.Vector3();
-
-  const push = (origin, axis, roll, size, chain, terminal, lin) => {
-    const r = Math.hypot(origin.x, origin.z);
-    const R = Math.max(0.05, profile(origin.y));
-    const depth = THREE.MathUtils.clamp(1 - r / R, 0, 1);
-    const heightFrac = THREE.MathUtils.clamp((origin.y - crownBase) / Math.max(1, crownHeight), 0, 1);
-    sites.push({
-      index: sites.length,
-      origin,
-      quat: makeLeafQuat(axis, roll),
-      size,
-      canopyDepth: THREE.MathUtils.clamp(depth * 0.85 + (1 - heightFrac) * 0.1, 0, 1),
-      heightFrac,
-      isInnerCrown: depth > 0.6,
-      pigment: (chain.tone - 0.5) * 0.7 + (lin - 0.5) * 0.4,
-      terminal,
-      chainId: chain.id,
-      pairGroup: -1,
-    });
-  };
 
   for (const chain of chains) {
     if (chain.isRoot || chain.isSnag || chain.isTrunk) continue;
     const secs = chain.sections;
     if (secs.length < 2 || chain.length < 1e-3) continue;
-    chain.tone = rng.next();
-    // Limbs carry sprays on their outer part only; their side shoots cover the rest.
-    const start = chain.order <= 1 ? 0.45 : 0.08;
+    const tone = rng.next();
+    const start = chain.order <= 1 ? 0.35 : 0;
     const len = chain.length * (1 - start);
-    const n = Math.max(1, Math.round(len / spacing));
+    const n = Math.max(1, Math.round(len / segment));
+    const segLen = len / n;
+    // The axis runs along the shoot for a segment's length (or to its tip, when it is shorter).
     let si = 0;
     for (let s = 0; s < n; s++) {
-      const lin = (s + rng.range(0.2, 0.8)) / n;
-      const dist = chain.length * (start + (1 - start) * lin);
+      const dist = chain.length * start + s * segLen;
       while (si < secs.length - 2 && secs[si + 1].distance < dist) si++;
       const a = secs[si], b = secs[si + 1];
       const fr = THREE.MathUtils.clamp((dist - a.distance) / Math.max(1e-6, b.distance - a.distance), 0, 1);
-      const pos = a.pos.clone().lerp(b.pos, fr);
-      const tan = a.tangent.clone().lerp(b.tangent, fr).normalize();
-      const radius = THREE.MathUtils.lerp(a.radius, b.radius, fr);
-      const lat = tmp.crossVectors(UP, tan);
-      if (lat.lengthSq() < 1e-6) lat.set(1, 0, 0);
-      lat.normalize();
-      const up = new THREE.Vector3().crossVectors(tan, lat).normalize();
-      const tilt = (s % 2 ? 1 : -1) * (f.sprayTilt ?? 0.5);
-      for (const sg of [-1, 1]) {
-        const ang = spread * rng.range(0.8, 1.15);
-        const axis = tan.clone().multiplyScalar(Math.cos(ang))
-          .addScaledVector(lat, sg * Math.sin(ang) * Math.cos(tilt))
-          .addScaledVector(up, Math.sin(ang) * Math.sin(tilt) * 0.6);
-        axis.y -= rng.range(0.05, 0.25) * (f.sprayDroop ?? 1);
-        axis.normalize();
-        const origin = pos.clone().addScaledVector(axis, Math.max(0.002, radius * 0.6));
-        const size = f.leafSize * (1 + rng.signed() * f.leafVariance) * (0.8 + 0.3 * lin) * (chain.order >= 3 ? 0.8 : 1);
-        // Spray faces roll with the tilt, so the shoot is covered from above and the sides.
-        push(origin, axis, sg * tilt * 0.8 + rng.signed() * 0.25, size, chain, false, lin);
-      }
+      const origin = a.pos.clone().lerp(b.pos, fr);
+      // The segment's own direction, start to end (a chord follows the shoot's droop).
+      const endDist = Math.min(chain.length, dist + Math.max(segLen, Math.min(segment, chain.length - dist)));
+      let sj = si;
+      while (sj < secs.length - 2 && secs[sj + 1].distance < endDist) sj++;
+      const c = secs[sj], d = secs[sj + 1];
+      const fe = THREE.MathUtils.clamp((endDist - c.distance) / Math.max(1e-6, d.distance - c.distance), 0, 1);
+      const axis = c.pos.clone().lerp(d.pos, fe).sub(origin);
+      if (axis.lengthSq() < 1e-10) axis.copy(a.tangent);
+      axis.normalize();
+      const r = Math.hypot(origin.x, origin.z);
+      const R = Math.max(0.05, profile(origin.y));
+      const radial = THREE.MathUtils.clamp(r / R, 0, 1);
+      const heightFrac = THREE.MathUtils.clamp((origin.y - crownBase) / Math.max(1, crownHeight), 0, 1);
+      const lin = (s + 0.5) / n;
+      const depth = 1 - radial;
+      sites.push({
+        index: sites.length,
+        origin,
+        quat: makeLeafQuat(axis, rng.signed() * 0.2),
+        size: segment,
+        canopyDepth: THREE.MathUtils.clamp(depth * 0.85 + (1 - heightFrac) * 0.1, 0, 1),
+        heightFrac,
+        isInnerCrown: depth > 0.6,
+        pigment: (tone - 0.5) * 0.7 + (lin - 0.5) * 0.4,
+        terminal: s === n - 1,
+        chainId: chain.id,
+        pairGroup: -1,
+        // Palette shift: outer shoots lighter, limbs a little darker, the young tip growth lightest.
+        needleTone: 0.2 * radial - 0.06 * (chain.order <= 1 ? 1 : 0) + 0.3 * lin ** 1.5 - 0.16 + (tone - 0.5) * 0.06,
+      });
     }
-    // The shoot tip: one spray straight on.
-    const tip = secs[secs.length - 1];
-    const tAxis = tip.tangent.clone();
-    tAxis.y -= 0.1;
-    tAxis.normalize();
-    push(tip.pos.clone(), tAxis, rng.signed() * 0.3, f.leafSize * 0.95 * (1 + rng.signed() * f.leafVariance * 0.5), chain, true, 1);
   }
   // Nothing below the ground.
   const kept = sites.filter(s => s.origin.y > H * 0.004);

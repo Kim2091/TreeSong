@@ -16,11 +16,11 @@ export const LeafShape = Object.freeze({
   Willow: 'willow',
   Ash: 'ash',
   Aspen: 'aspen',
-  // Conifer needle spray: one leaf site is a whole spray of needles (see conifer.js).
+  // Conifer needles: one leaf site is a shoot segment clothed in needles (see conifer.js).
   Spruce: 'spruce',
 });
 
-/** Leaf shapes that are needle sprays on a conifer, not single leaves. */
+/** Leaf shapes that are needled conifer shoots, not single leaves. */
 export const CONIFER_SHAPES = Object.freeze(new Set([LeafShape.Spruce]));
 
 export const BarkPreset = Object.freeze({
@@ -851,17 +851,15 @@ export const SPECIES = {
     },
     foliage: {
       shape: LeafShape.Spruce,
-      phyllotaxis: 'spray',
-      // Spray length (m); sprays sit every sprayStep spray lengths along every shoot, a pair each.
-      leafSize: 0.34,
-      leafVariance: 0.18,
-      sprayStep: 0.45,
-      sprayAngle: 48,
-      sprayTilt: 0.5,
-      sprayDroop: 1,
+      phyllotaxis: 'needles',
+      // Shoot segment length (m), two needle lengths: every segment is a leaf site clothed in needles
+      // (foliage.js). Needles about 0.015 of the height long: a few times a real needle, so they read
+      // from a distance; how densely they sit is set by the triangle budget.
+      leafSize: 0.72,
+      leafVariance: 0,
       leavesPerTip: 0,
       branchLeafCoverage: 1,
-      baseHex: 0x3f5335,
+      baseHex: 0x464d31,
       // Evergreen: "autumn" only dulls the needles toward winter green-brown.
       autumnPalette: [0x3a4a26, 0x46502a, 0x34422a],
       autumnMix: 0,
@@ -869,14 +867,17 @@ export const SPECIES = {
       damage: 0.06,
     },
     bark: {
-      preset: BarkPreset.Platanus,
+      // A dark, furrowed brown (Remix exports the preset's own colour, not the tint): plane-tree bark's
+      // pale patches read as bleached limbs on a spruce.
+      preset: BarkPreset.JolchamOak,
       tint: 0xd6ccc4,
       uvScale: { x: 1.4, y: 1.0 },
       burls: 0.15,
       damage: 0.20,
-      weathering: 0.55,
-      moss: 0.35,
-      lichen: 0.55,
+      // Little lichen and weathering: on thin limbs the pale patches read as bleached sticks in the crown.
+      weathering: 0.3,
+      moss: 0.25,
+      lichen: 0.12,
       deadSnags: 0.85,
     },
   },

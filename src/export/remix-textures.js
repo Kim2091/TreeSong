@@ -993,7 +993,7 @@ function tiledAtlas(inner, tile) {
 
 function leafSpeciesParams(speciesId) {
   const f = SPECIES[speciesId].foliage;
-  return { baseHex: f.baseHex, remixTint: f.remixTint, autumnPalette: f.autumnPalette ?? [] };
+  return { baseHex: f.baseHex, remixTint: f.remixTint, remixSunTint: f.remixSunTint, autumnPalette: f.autumnPalette ?? [] };
 }
 
 /**
@@ -1077,16 +1077,20 @@ function buildLeafSpecies(speciesId, key, images) {
     return (i, k) => (1 + strength * ((n10[i] * 0.6 + n40[i] * 0.4) - 0.5) * 2) * (1 + 0.5 * strength * (hue[k][i] - 0.5));
   };
 
+  // Sunlit (1) and shaded (2) variants. Sunlit needles are only a little lighter: a yellower outer shell
+  // reads as a sick crown on a conifer. `foliage.remixSunTint` ([r, g, b] factors on the base, optional)
+  // sets the sunlit tile of any species.
+  const conifer = CONIFER_SHAPES.has(SPECIES[speciesId].foliage.shape);
+  const sun = sp.remixSunTint ?? (conifer ? [1.1, 1.1, 1.1] : [1.15, 1.12, 0.80]);
   emitTile(0, flat(base));
-  emitTile(1, flat([base[0] * 1.15, base[1] * 1.12, base[2] * 0.80]));
+  emitTile(1, flat(base.map((b, k) => b * sun[k])));
   emitTile(2, flat([base[0] * 0.78, base[1] * 0.88, base[2] * 0.95]));
 
   // Aged leaf: yellowed blade, small brown spots, browned tip and margins.
   // Evergreen needles age toward a dull olive with dark tips instead: a spruce never yellows
   // like a broadleaf in late summer, and an orange tile reads as dead branches across the crown.
-  const conifer = CONIFER_SHAPES.has(SPECIES[speciesId].foliage.shape);
   const aged = conifer
-    ? base.map((b, k) => b * [0.95, 0.82, 0.62][k])
+    ? base.map((b, k) => b * [0.9, 0.84, 0.72][k])
     : [0.35, 0.28, 0.08].map((a, k) => base[k] * 0.45 + a * 0.55);
   const brown = conifer ? base.map((b, k) => b * [0.75, 0.55, 0.4][k]) : [0.16, 0.09, 0.035];
   const spotA = smoothNoise(rng, size, 90);

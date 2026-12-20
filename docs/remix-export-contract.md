@@ -159,8 +159,9 @@ Per species (`<id>` = species id, e.g. `white_oak`):
 Per leaf shape (`<key>` = `FOLIAGE_CATALOG` value, e.g. `oak`, `cherry_blossom`):
 
 - `leaf_<key>_normal.dds` — 2048x1024, BC5, octahedral. Every shape has this map. The midrib fold is baked
-  in for every shape except `ginkgo`, `cherry_blossom` and the conifer `spruce` (a needle spray has no
-  midrib; its fold is modeled in the geometry)
+  in for every shape except `ginkgo`, `cherry_blossom` and the conifer `spruce`. The spruce maps are a
+  needle palette, not a picture: every needle is its own triangle, its u picks a colour column and its v
+  the tone (needle bases dark, young tips light), so the spruce normal map is flat
 - `leaf_<key>_roughness.dds` — 2048x1024, BC1 UNORM
 
 Per bark preset (`<preset>` = `BARK_CATALOG` key):
@@ -197,7 +198,9 @@ tint and bark preset never affect it.
 `<key>_Color.jpg` is linear-light albedo stored as sRGB, about 0.10-0.15 luminance for green leaves.
 Tile 0 has the same albedo. The other tiles divide out the species base color and apply their own,
 without normalizing brightness. With `foliage.remixTint` set (a hex color, optional), every tile uses it
-in place of the species base color, so tile 0 becomes that color times the map's detail. Conifers age to
+in place of the species base color, so tile 0 becomes that color times the map's detail. Tile 1 (sunlit
+leaves) is the base times (1.15, 1.12, 0.80), a little yellower; conifers use (1.1, 1.1, 1.1), only lighter;
+`foliage.remixSunTint` ([r, g, b], optional) sets those factors for any species. Conifers age to
 a dull olive (tile 3) and dead needles to a dark rust (tile 7), never to a broadleaf's yellow. Transmittance per channel is `min(1.5 * R, 0.9 - R)` before the vein
 mask, so reflectance plus transmittance stays below 1.
 
