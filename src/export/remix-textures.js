@@ -6,7 +6,7 @@
  * browser, in a worker and in Node; callers supply decoded RGBA images through `loadImage`.
  */
 import { SPECIES, LeafShape, CONIFER_SHAPES } from '../core/species.js';
-import { BARK_CATALOG, FOLIAGE_CATALOG, getExposedWoodUrls } from '../core/texture-catalog.js';
+import { BARK_CATALOG, FOLIAGE_CATALOG, FOLIAGE_COLOR_MEAN, getExposedWoodUrls } from '../core/texture-catalog.js';
 
 // DXGI formats from the contract.
 export const DXGI_BC1_UNORM = 71;
@@ -994,6 +994,25 @@ function tiledAtlas(inner, tile) {
 function leafSpeciesParams(speciesId) {
   const f = SPECIES[speciesId].foliage;
   return { baseHex: f.baseHex, remixTint: f.remixTint, autumnPalette: f.autumnPalette ?? [] };
+}
+
+/**
+ * The leaf's diffuse transmission as one color: the summer tile's albedo through the transmittance rule
+ * of the atlas (`min(1.5 R, 0.9 - R)`, times 0.8 for the average vein mask). The runtime weighs light
+ * reaching a thin-opaque surface from behind by `subsurface_single_scattering_albedo` (shadow rays and
+ * light sampling), so this must be the leaf's own small transmission, not a bright constant.
+ */
+export function leafTransmissionColor(speciesId) {
+  const sp = leafSpeciesParams(speciesId);
+  const key = FOLIAGE_CATALOG[SPECIES[speciesId].foliage.shape] ?? 'oak';
+  // The summer tile: the color map, re-tinted by remixTint / base color when a tint is set.
+  const map = FOLIAGE_COLOR_MEAN[key];
+  const base = hexToLinear(sp.baseHex);
+  const tint = sp.remixTint === undefined || sp.remixTint === null ? base : hexToLinear(sp.remixTint);
+  return map.map((m, k) => {
+    const r = m * tint[k] / base[k];
+    return Math.round(Math.max(0, Math.min(r * TRANSMIT_RATIO, MAX_SCATTER - r)) * 0.8 * 1e4) / 1e4;
+  });
 }
 
 // Autumn tiles match the average shading that the preview gives turned leaves.

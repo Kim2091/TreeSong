@@ -20,12 +20,13 @@ import { exportUSDA, foliageNormalsForPathTracing } from '../src/export/usd.js';
 import { createZip } from '../src/export/zip.js';
 import { leafColorScale, bakeLeafAlbedo } from '../src/export/leaf-albedo.js';
 import { createNodeRemixTextureProvider, decodeImageFile } from '../src/cli/remix-images.js';
-import { FOLIAGE_CATALOG } from '../src/core/texture-catalog.js';
+import { FOLIAGE_CATALOG, FOLIAGE_COLOR_MEAN } from '../src/core/texture-catalog.js';
 import {
   REMIX_QUALITY, buildRemixAsset, buildRemixMod, leafAtlasTileBounds, normalizeAnchorHash, remixTextureSet,
 } from '../src/export/remix.js';
 import {
   DXGI_BC1_UNORM, DXGI_BC1_UNORM_SRGB, DXGI_BC5_UNORM, buildRemixTextureJob, createRemixTextureProvider, decodeBC1, decodeBC5,
+  leafTransmissionColor,
   encodeBC1, encodeBC5, encodeDds, mipCount, parseDds,
 } from '../src/export/remix-textures.js';
 
@@ -451,8 +452,10 @@ test('RTX Remix asset: AperturePBR materials, right-handed meshes, atlas st insi
     normalmap_texture: ['asset', './textures/leaf_maple_normal.dds'],
     reflectionroughness_texture: ['asset', './textures/leaf_maple_roughness.dds'],
     subsurface_transmittance_texture: ['asset', './textures/leaf_sugar_maple_transmittance.dds'],
+    subsurface_single_scattering_texture: ['asset', './textures/leaf_sugar_maple_transmittance.dds'],
     subsurface_measurement_distance: ['float', 0.01],
-    subsurface_single_scattering_albedo: ['color3f', [0.7, 0.8, 0.45]],
+    subsurface_single_scattering_albedo: ['color3f', leafTransmissionColor('sugar_maple')],
+    subsurface_transmittance_color: ['color3f', leafTransmissionColor('sugar_maple')],
     metallic_constant: ['float', 0],
     opacity_constant: ['float', 1],
     use_legacy_alpha_state: ['bool', false],
@@ -966,4 +969,37 @@ test('GLB foliage vertex colors and roughness stay in the range glTF allows', as
     assert.ok(!('_LEAFAO' in primitive.attributes));
     tree.dispose();
   }
+});
+
+test('thin-opaque leaves scatter light from behind with their own small transmission, not a bright constant', async () => {
+  // The runtime weighs light reaching a thin-opaque leaf from behind by subsurface_single_scattering_albedo
+  // (dxvk-remix opaqueSurfaceMaterialInteractionCalcApproxProjectedWeight). The old constant (0.7, 0.8, 0.45)
+  // lit every backlit leaf near white in a game.
+  const provider = createNodeRemixTextureProvider(path.join(PUBLIC_DIR, 'textures'));
+  for (const sp of SPECIES_LIST) {
+    if (sp.foliage.shape === LeafShape.CherryBlossom) continue; // pale petals pass more light
+    const t = leafTransmissionColor(sp.id);
+    assert.ok(t.every(c => c >= 0 && c < 0.3), `${sp.id}: transmission ${t}`);
+    assert.ok(luminance(t) > 0.005, `${sp.id}: leaves still pass some light (${t})`);
+  }
+  // The color map means the constant is derived from match the files.
+  for (const [key, mean] of Object.entries(FOLIAGE_COLOR_MEAN)) {
+    const m = meanLinear(decodeImageFile(path.join(PUBLIC_DIR, `textures/foliage/${key}_Color.jpg`)));
+    for (let c = 0; c < 3; c++) assert.ok(Math.abs(m[c] - mean[c]) < 0.002, `${key} color mean ${m} vs table ${mean}`);
+  }
+  // The constant matches the transmittance atlas' summer tile within the vein mask's spread.
+  const bytes = await provider.get('leaf_white_oak_transmittance.dds');
+  const { width, height, offset } = parseDds(bytes).levels[3];
+  const px = decodeBC1(bytes, width, height, offset);
+  const stride = px.length / (width * height);
+  const mean = [0, 0, 0];
+  let n = 0;
+  for (let y = Math.floor(height / 8); y < Math.floor((3 * height) / 8); y++) {
+    for (let x = Math.floor(width / 16); x < Math.floor((3 * width) / 16); x++) {
+      for (let c = 0; c < 3; c++) mean[c] += px[(y * width + x) * stride + c] / 255;
+      n++;
+    }
+  }
+  const t = leafTransmissionColor('white_oak');
+  assert.ok(Math.abs(luminance(mean.map(v => v / n)) / luminance(t) - 1) < 0.35, `atlas ${mean.map(v => v / n)} vs ${t}`);
 });

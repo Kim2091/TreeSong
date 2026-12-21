@@ -44,9 +44,11 @@ without conversion. It reads the `int` wrap modes as `uint8_t`, which is their l
 
 | Input | Type | Bark | ExposedWood | Leaves |
 |---|---|---|---|---|
-| `*_texture` | `asset`, colorSpace auto | 3 maps | 3 maps | 4 maps |
+| `*_texture` | `asset`, colorSpace auto | 3 maps | 3 maps | 5 inputs (4 maps; the transmittance atlas also as single scattering) |
 | `subsurface_measurement_distance` | `float` | | | 0.01 |
-| `subsurface_single_scattering_albedo` | `color3f` | | | (0.7, 0.8, 0.45) |
+| `subsurface_single_scattering_texture` | `asset` | | | `leaf_<species>_transmittance.dds` |
+| `subsurface_single_scattering_albedo` | `color3f` | | | the leaf's transmission (`leafTransmissionColor`) |
+| `subsurface_transmittance_color` | `color3f` | | | the same |
 | `metallic_constant` | `float` | 0 | 0 | 0 |
 | `opacity_constant` | `float` | 1 | 1 | 1 |
 | `use_legacy_alpha_state`, `blend_enabled` | `bool` | false | false | false |
@@ -89,7 +91,10 @@ The RTX Remix runtime ([reference source](https://github.com/RemixProjGroup/dxvk
 - reduces `displayColor` to hue only (`rtx.vertexColorIsBakedLighting`), so per-leaf color variation
   must live in textures, not vertex colors;
 - treats an opaque material as thin-opaque translucent when `subsurface_measurement_distance > 0`;
-  the thin-opaque transmittance texture is used raw (no sRGB decode), so it holds linear values.
+  the thin-opaque transmittance texture is used raw (no sRGB decode), so it holds linear values;
+- weighs light that reaches a thin-opaque surface from behind by `subsurface_single_scattering_albedo`
+  (or its texture), so that is the leaf's own transmission: a bright constant lights backlit leaves
+  near white.
 
 ## Generation
 
