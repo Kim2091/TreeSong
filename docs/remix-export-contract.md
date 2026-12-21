@@ -44,9 +44,11 @@ without conversion. It reads the `int` wrap modes as `uint8_t`, which is their l
 
 | Input | Type | Bark | ExposedWood | Leaves |
 |---|---|---|---|---|
-| `*_texture` | `asset`, colorSpace auto | 3 maps | 3 maps | 4 maps |
+| `*_texture` | `asset`, colorSpace auto | 3 maps | 3 maps | 5 inputs (4 maps; the transmittance atlas also as single scattering) |
 | `subsurface_measurement_distance` | `float` | | | 0.01 |
-| `subsurface_single_scattering_albedo` | `color3f` | | | (0.7, 0.8, 0.45) |
+| `subsurface_single_scattering_texture` | `asset` | | | `leaf_<species>_transmittance.dds` |
+| `subsurface_single_scattering_albedo` | `color3f` | | | the leaf's transmission (`leafTransmissionColor`) |
+| `subsurface_transmittance_color` | `color3f` | | | the same |
 | `metallic_constant` | `float` | 0 | 0 | 0 |
 | `opacity_constant` | `float` | 1 | 1 | 1 |
 | `use_legacy_alpha_state`, `blend_enabled` | `bool` | false | false | false |
@@ -89,7 +91,10 @@ The RTX Remix runtime ([reference source](https://github.com/RemixProjGroup/dxvk
 - reduces `displayColor` to hue only (`rtx.vertexColorIsBakedLighting`), so per-leaf color variation
   must live in textures, not vertex colors;
 - treats an opaque material as thin-opaque translucent when `subsurface_measurement_distance > 0`;
-  the thin-opaque transmittance texture is used raw (no sRGB decode), so it holds linear values.
+  the thin-opaque transmittance texture is used raw (no sRGB decode), so it holds linear values;
+- weighs light that reaches a thin-opaque surface from behind by `subsurface_single_scattering_albedo`
+  (or its texture), so that is the leaf's own transmission: a bright constant lights backlit leaves
+  near white.
 
 ## Generation
 
@@ -154,7 +159,9 @@ Per species (`<id>` = species id, e.g. `white_oak`):
 Per leaf shape (`<key>` = `FOLIAGE_CATALOG` value, e.g. `oak`, `cherry_blossom`):
 
 - `leaf_<key>_normal.dds` — 2048x1024, BC5, octahedral. Every shape has this map. The midrib fold is baked
-  in for every shape except `ginkgo` and `cherry_blossom`
+  in for every shape except `ginkgo`, `cherry_blossom` and the conifer `spruce`. The spruce maps are a
+  needle palette, not a picture: every needle is its own triangle, its u picks a colour column and its v
+  the tone (needle bases dark, young tips light), so the spruce normal map is flat
 - `leaf_<key>_roughness.dds` — 2048x1024, BC1 UNORM
 
 Per bark preset (`<preset>` = `BARK_CATALOG` key):
@@ -190,7 +197,11 @@ tint and bark preset never affect it.
 
 `<key>_Color.jpg` is linear-light albedo stored as sRGB, about 0.10-0.15 luminance for green leaves.
 Tile 0 has the same albedo. The other tiles divide out the species base color and apply their own,
-without normalizing brightness. Transmittance per channel is `min(1.5 * R, 0.9 - R)` before the vein
+without normalizing brightness. With `foliage.remixTint` set (a hex color, optional), every tile uses it
+in place of the species base color, so tile 0 becomes that color times the map's detail. Tile 1 (sunlit
+leaves) is the base times (1.15, 1.12, 0.80), a little yellower; conifers use (1.1, 1.1, 1.1), only lighter;
+`foliage.remixSunTint` ([r, g, b], optional) sets those factors for any species. Conifers age to
+a dull olive (tile 3) and dead needles to a dark rust (tile 7), never to a broadleaf's yellow. Transmittance per channel is `min(1.5 * R, 0.9 - R)` before the vein
 mask, so reflectance plus transmittance stays below 1.
 
 ## Normal encoding

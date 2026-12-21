@@ -1,5 +1,5 @@
 /**
- * Botanical species definitions for 12 temperate deciduous trees.
+ * Botanical species definitions: 12 temperate deciduous trees and a conifer.
  * Driven by architectural growth archetypes, 3D space-colonization crown clouds,
  * Leonardo da Vinci pipe-model radii, and real bark/foliage PBR traits.
  */
@@ -16,7 +16,12 @@ export const LeafShape = Object.freeze({
   Willow: 'willow',
   Ash: 'ash',
   Aspen: 'aspen',
+  // Conifer needles: one leaf site is a shoot segment clothed in needles (see conifer.js).
+  Spruce: 'spruce',
 });
+
+/** Leaf shapes that are needled conifer shoots, not single leaves. */
+export const CONIFER_SHAPES = Object.freeze(new Set([LeafShape.Spruce]));
 
 export const BarkPreset = Object.freeze({
   // PolyHaven 4K photogrammetry scans (downsampled cleanly to 1K PBR)
@@ -801,6 +806,98 @@ export const SPECIES = {
       moss: 0.28,
       lichen: 0.32,
       deadSnags: 0.35,
+    },
+  },
+  norway_spruce: {
+    id: 'norway_spruce',
+    name: 'Norway Spruce',
+    latin: 'Picea abies',
+    seed: 47711,
+    height: 24.0,
+    // Conifers: trunkRatio is where the lowest whorl starts. Its limbs sag down into a skirt about a metre
+    // above the ground, with the trunk, ground and sky showing under them.
+    trunkRatio: 0.16,
+    trunkLean: 0.02,
+    trunkSinuosity: 0.05,
+    buttressFlutes: 5,
+    buttressStrength: 0.30,
+    rootSpread: 1.8,
+    crown: {
+      shape: 'conical',
+      widthRatio: 0.24,
+      // [height fraction, radius / height]: the widest point low, a slight skirt, a narrow spire.
+      profile: [[0, 0.21], [0.08, 0.24], [0.3, 0.19], [0.55, 0.13], [0.8, 0.06], [1, 0]],
+      asymmetry: 0.08,
+    },
+    growth: {
+      forkStyle: 'whorled',
+      stepLength: 0.42,
+      // Open tiers: whorls a little apart, one in eight limbs missing, few limbs between the whorls, so
+      // light and sky show between the layers.
+      whorlSpacing: 0.036,
+      limbsPerWhorl: [5, 8],
+      limbGap: 0.12,
+      interWhorl: 0.5,
+      // Limbs a little longer or shorter than the outline (a ragged edge, not a clipped cone), level low
+      // down and rising toward the top, sagging in the middle and turning up at the tips.
+      limbReach: [0.9, 1.2],
+      limbPitch: [-10, 20],
+      limbSag: 34,
+      tipUpturn: 24,
+      // The skirt: the lowest limbs sag to no lower than about a metre above the ground and are bare near the
+      // stem (`bareLow`).
+      skirtFloor: 0.04,
+      bareInner: 0.22,
+      bareLow: 0.35,
+      // Side shoots alternate left and right in one flat comb along the limb: long, thin strands that bend
+      // down along their length (`sideDroop`). The long ones (over 4.5 needle lengths) carry two pairs of
+      // short shoots, three over 7 needle lengths.
+      sideLength: 0.6,
+      sideAngle: 51,
+      sideHang: 30,
+      sideDroop: 1.2,
+      sidePairs: 0,
+      thirdPairs: 3,
+      tipRadius: 0.006,
+      // A spruce has few shoot tips for its size (third-order pairs on the long side shoots only), so its pipe
+      // exponent is low: otherwise the trunk would come out thin (about 0.5 m base radius at 24 m).
+      pipeExponent: 2.25,
+      baseRadiusScale: 0.95,
+      maxBranchOrder: 3,
+      weepingStrength: 0,
+    },
+    foliage: {
+      shape: LeafShape.Spruce,
+      phyllotaxis: 'needles',
+      // Shoot segment length (m), two needle lengths: every segment is a leaf site clothed in needles
+      // (foliage.js). Needles about 0.015 of the height long: a few times a real needle, so they read
+      // from a distance; how densely they sit is set by the triangle budget (and capped by the density).
+      leafSize: 0.72,
+      leafVariance: 0,
+      leavesPerTip: 0,
+      branchLeafCoverage: 1,
+      baseHex: 0x464d31,
+      // Evergreen: "autumn" only dulls the needles toward winter green-brown.
+      autumnPalette: [0x3a4a26, 0x46502a, 0x34422a],
+      autumnMix: 0,
+      sssHex: 0x5d7a35,
+      damage: 0.06,
+    },
+    bark: {
+      // A dark, furrowed brown (Remix exports the preset's own colour, not the tint): plane-tree bark's
+      // pale patches read as bleached limbs on a spruce.
+      preset: BarkPreset.JolchamOak,
+      tint: 0xd6ccc4,
+      uvScale: { x: 1.4, y: 1.0 },
+      burls: 0.15,
+      // No wounds or knotholes: the short bole under the skirt is seen up close, and they would crowd into it
+      // as pale patches of bare wood.
+      damage: 0,
+      // Little lichen and weathering: on thin limbs the pale patches read as bleached sticks in the crown.
+      weathering: 0.3,
+      moss: 0.25,
+      lichen: 0.12,
+      deadSnags: 0.85,
     },
   },
 };

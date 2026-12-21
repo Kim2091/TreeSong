@@ -9,9 +9,14 @@ import { generateTreeSkeleton } from './growth.js';
 import { buildWoodGeometry } from './wood-mesh.js';
 import {
   buildFoliageGeometry, innerLeafTier, isInnerVolumeSite, selectLeafSites, trisPerSite, hasMidrib, CANOPY_NORMAL_BLEND,
+  needleRingsPerSite, needleTrisPerSegment, minNeedleSpacing,
 } from './foliage.js';
 import { LeafShape } from './species.js';
 import { WOOD_GROUP } from './exposed-wood.js';
+import { isConifer } from './conifer.js';
+
+/** The most of a budget a conifer's wood may take before its thinnest shoots and limbs are dropped. */
+const CONIFER_WOOD_SHARE = 0.22;
 
 /** How pale and matte the leaf underside is, per shape (0 = same as the top). */
 const UNDERSIDE_PALE = {
@@ -20,6 +25,8 @@ const UNDERSIDE_PALE = {
   [LeafShape.Birch]: 0.38,
   [LeafShape.Sycamore]: 0.36,
   [LeafShape.CherryBlossom]: 0,
+  // Spruce needles carry pale stomata lines underneath.
+  [LeafShape.Spruce]: 0.15,
 };
 
 export const LOD_PRESETS = Object.freeze({
@@ -320,7 +327,7 @@ export class TreeSongTree extends THREE.Group {
     const tol = meshTolerance ?? preset?.meshTolerance ?? (t >= 70000 ? 0.010 : t >= 30000 ? 0.028 : 0.065);
     const seg = segmentScale ?? preset?.segmentScale ?? (t >= 70000 ? 1.0 : t >= 30000 ? 0.72 : 0.50);
     const stride = ringStride ?? preset?.ringStride ?? (t >= 70000 ? 1 : t >= 30000 ? 2 : 3);
-    const drop = dropTinyTwigs ?? preset?.dropTinyTwigs ?? (t < 60000);
+    let drop = dropTinyTwigs ?? preset?.dropTinyTwigs ?? (t < 60000);
     const fineWood = {};
     for (const [key, value] of Object.entries({ sdfVoxelScale, weepingTolerance, capTips })) {
       const resolved = value ?? preset?.[key];
@@ -329,21 +336,76 @@ export class TreeSongTree extends THREE.Group {
     const crease = Boolean(midribCrease ?? this.params.foliage.midribCrease);
 
     // Measure exact wood cost for these wood settings.
-    const wood = buildWoodGeometry(this.skeleton, {
+    const woodFor = (extra) => buildWoodGeometry(this.skeleton, {
       meshTolerance: tol,
       segmentScale: seg,
       ringStride: stride,
       dropTinyTwigs: drop,
       ...fineWood,
+      ...extra,
     });
+    let wood = woodFor({});
+    // A conifer's frame (hundreds of limbs, each with a comb of shoots) would take most of a small budget
+    // and leave a bare skeleton: past CONIFER_WOOD_SHARE of the budget, its thinnest shoots and then its
+    // thinner limbs are left to the needles.
+    if (isConifer(this.params) && !preset) {
+      const steps = [{}, { minChainRadius: 0.1 }, { minChainRadius: 0.2 }, { minChainRadius: 0.35 }];
+      for (let i = 0; wood.index.count / 3 > t * CONIFER_WOOD_SHARE && i < steps.length; i++) {
+        wood.dispose();
+        drop = true;
+        if (steps[i].minChainRadius) fineWood.minChainRadius = steps[i].minChainRadius * this.skeleton.trunkBaseRadius;
+        wood = woodFor({});
+      }
+    }
     const woodTris = wood.index.count / 3;
     if (!keepWood) wood.dispose();
 
     const shape = this.params.foliage.shape;
     const baseHex = this.params.foliage.baseHex;
+    const totalSites = this.skeleton.leafSites.length;
+    // Conifers keep every shoot and set the spacing of the needle rings along them from the budget (as in a
+    // real shoot, the needles stay the same length): a continuous spacing, each site getting rings in
+    // proportion to its length, so the needles use what the wood leaves (never closer than
+    // minNeedleSpacing, then the tree stays below its budget).
+    if (isConifer(this.params)) {
+      const sites = this.skeleton.leafSites;
+      const remaining = Math.max(0, t - woodTris);
+      const trisAt = (ds) => {
+        let sum = 0;
+        for (const r of needleRingsPerSite(sites, ds, tier)) sum += needleTrisPerSegment(r);
+        return sum;
+      };
+      let ds = minNeedleSpacing(this.params);
+      if (trisAt(ds) > remaining) {
+        // trisAt falls as the spacing grows: the closest spacing that fits.
+        let lo = ds, hi = ds * 2;
+        while (trisAt(hi) > remaining && hi < 1e4) { lo = hi; hi *= 2; }
+        for (let i = 0; i < 40; i++) {
+          const mid = 0.5 * (lo + hi);
+          if (trisAt(mid) > remaining) lo = mid; else hi = mid;
+        }
+        ds = hi;
+      }
+      const segment = this.params.foliage.leafSize;
+      // Past one ring a segment the crown thins out: its needles grow a little to keep it closed.
+      const needleScale = ds > segment ? Math.min(1.5, Math.pow(ds / segment, 0.38)) : 1;
+      return {
+        leafTier: tier,
+        meshTolerance: tol,
+        segmentScale: seg,
+        ringStride: stride,
+        dropTinyTwigs: drop,
+        midribCrease: crease,
+        ...fineWood,
+        maxLeafSites: totalSites,
+        leafScale: needleScale,
+        needleSpacing: ds,
+        targetTris: t,
+        _woodGeom: keepWood ? wood : undefined,
+      };
+    }
     const perSiteOuter = trisPerSite(shape, tier, baseHex, crease);
     const perSiteInner = innerTier !== tier ? trisPerSite(shape, innerTier, baseHex) : perSiteOuter;
-    const totalSites = this.skeleton.leafSites.length;
     const remaining = Math.max(perSiteOuter, t - woodTris);
     let maxLeafSites = Math.min(totalSites, Math.max(1, Math.floor(remaining / perSiteOuter)));
 

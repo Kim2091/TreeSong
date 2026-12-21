@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
-import { SPECIES_LIST, LeafShape } from '../src/core/species.js';
+import { SPECIES_LIST, LeafShape, CONIFER_SHAPES } from '../src/core/species.js';
 import { TreeSongTree, LOD_PRESETS, HIGH_POLY_LOD_KEYS } from '../src/core/tree.js';
 import {
   CANOPY_NORMAL_BLEND, PATH_TRACED_NORMAL_BLEND, buildFoliageGeometry, getLeafTemplates,
@@ -34,8 +34,10 @@ function edgeUses(indices, count, id = v => v) {
   return [...edges.values()];
 }
 
-function forEachTemplate(visit, patterns = PATTERNS) {
+function forEachTemplate(visit, patterns = PATTERNS, { blades = false } = {}) {
   for (const shape of Object.values(LeafShape)) {
+    // Conifer shoots are loose needle triangles, not blades (tests/conifer.test.mjs checks them).
+    if (blades && CONIFER_SHAPES.has(shape)) continue;
     for (const tier of HIGH_POLY_LOD_KEYS) {
       for (const pattern of patterns) {
         getLeafTemplates(shape, tier, BASE_HEX, pattern).forEach((tpl, variant) => {
@@ -89,7 +91,7 @@ test('undamaged blades face the front without slivers, and no outline folds over
       );
       assert.ok(smallest > THREE.MathUtils.degToRad(4), `${label}: sliver of ${THREE.MathUtils.radToDeg(smallest)} degrees`);
     });
-  });
+  }, PATTERNS, { blades: true });
 });
 
 test('each blade is one sheet without holes, T-junctions or non-manifold edges', () => {
@@ -135,7 +137,7 @@ test('each blade is one sheet without holes, T-junctions or non-manifold edges',
         assert.ok(Math.hypot(dx - t * ex, dy - t * ey) > 1e-6, `${label}: T-junction at vertex ${v}`);
       }
     }
-  }, [-1, 0, 2, 5, 7]);
+  }, [-1, 0, 2, 5, 7], { blades: true });
 });
 
 test('high-poly leaves stay attached at the root and reach their detail targets', () => {
@@ -146,9 +148,10 @@ test('high-poly leaves stay attached at the root and reach their detail targets'
     }
     assert.ok(nearest < 0.03, `${label}: root is ${nearest} from the origin`);
     const tris = tpl.indices.length / 3;
-    const [min, max] = BLADES[shape] ? (tier === 'high' ? [100, 220] : [300, 600]) : (tier === 'high' ? [50, 90] : [150, 260]);
+    const [min, max] = BLADES[shape] ? (tier === 'high' ? [100, 220] : [300, 600])
+      : (tier === 'high' ? [50, 90] : [150, 260]);
     assert.ok(tris >= min && tris <= max, `${label}: ${tris} triangles`);
-  }, [-1, 2]);
+  }, [-1, 2], { blades: true });
 });
 
 test('every tier lookup handles the high-poly tiers and rejects unknown ones', () => {

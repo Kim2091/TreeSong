@@ -216,9 +216,18 @@ export class StudioScene {
     } else if (preset === 'trunk') {
       target.set(0, Math.max(1.1, crownBase * 0.42), 0);
       pos.set(2.1, Math.max(1.25, crownBase * 0.46), 3.1);
+    } else if (preset === 'base') {
+      // The trunk base and root flare, from a little above the ground.
+      const rb = tree.skeleton?.trunkBaseRadius ?? 0.4;
+      target.set(0, rb * 1.2, 0);
+      pos.set(rb * 4, rb * 1.5, rb * 6);
     } else if (preset === 'seams') {
       target.set(0, crownBase * 1.08, 0);
       pos.set(2.8, crownBase * 0.95, 3.6);
+    } else if (preset === 'near') {
+      // Standing a few metres from the crown's edge at eye height, looking at its lower half.
+      target.set(center.x, h * 0.22, center.z);
+      pos.set(center.x + r * 1.3, 1.7, center.z + r * 2.4);
     } else if (preset === 'under') {
       // Looking up into the crown from beside the trunk, where leaf undersides dominate.
       target.set(center.x, h * 0.72, center.z);

@@ -8,7 +8,8 @@ A procedural tree generator for RTX Remix. It runs in the browser, with nothing 
 
 ## Features
 
-- 12 species: white oak, sugar maple, red maple (autumn), silver birch, American elm, American sycamore, wild cherry, cherry blossom, ginkgo, weeping willow, white ash and quaking aspen
+- 13 species: white oak, sugar maple, red maple (autumn), silver birch, American elm, American sycamore, wild cherry, cherry blossom, ginkgo, weeping willow, white ash, quaking aspen and Norway spruce
+- Conifers: open tiers of whorled limbs that sag and turn up at the tips, a skirt of drooping low limbs that stops about a metre above the ground with the trunk showing under it, side shoots alternating in a flat comb with a pair of short shoots on the long ones, a needled leader at the top, and every shoot clothed in single needle triangles (five ranks round its top and sides, each needle starting at its own point, shorter toward each shoot's tip); the triangle budget sets how closely the needles sit along the shoots, never how long they are; the crown can follow a measured outline (`crown.profile`)
 - Opaque leaf geometry, so there is no alpha testing to pay for when path tracing
 - High Poly and Ultra trees for close-ups, with modeled lobes, teeth, stalks and flower parts
 - Controls for seed, shape, leaf density, autumn color, leaf wear and bark damage
@@ -34,7 +35,7 @@ The export has AperturePBR materials, DDS textures, octahedral normal maps and l
 | Hero (default) | 60k to 250k | Simple outlines, folded at the midrib | Most trees |
 | Lite | 50k to 200k | Simple outlines, simpler wood | Trees repeated many times |
 
-The triangle counts are for the 12 species at 100% leaf density. **Leaf Density** goes from 50% to 250% and leaves the branches as they are. Dense trees are capped at 3M triangles for High Poly and 6M for Ultra, and leaves are thinned to fit.
+The triangle counts are for the 13 species at 100% leaf density. **Leaf Density** goes from 50% to 250% and leaves the branches as they are. Dense trees are capped at 3M triangles for High Poly and 6M for Ultra, and leaves are thinned to fit. On a conifer, density sets how closely the needles may sit along the shoots, not how long they are; the triangle budget spreads the needles along the shoots, so a full crown stays airy and a narrow one still fills its budget.
 
 High Poly and Ultra need more memory and VRAM, in the browser and in the game. In the browser they take a few seconds to build and show, and the largest exports can need several GB of RAM.
 

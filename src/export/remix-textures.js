@@ -5,8 +5,8 @@
  * atlases, per-preset bark maps, and the exposed wood atlas. The code runs unchanged in the
  * browser, in a worker and in Node; callers supply decoded RGBA images through `loadImage`.
  */
-import { SPECIES, LeafShape } from '../core/species.js';
-import { BARK_CATALOG, FOLIAGE_CATALOG, getExposedWoodUrls } from '../core/texture-catalog.js';
+import { SPECIES, LeafShape, CONIFER_SHAPES } from '../core/species.js';
+import { BARK_CATALOG, FOLIAGE_CATALOG, FOLIAGE_COLOR_MEAN, getExposedWoodUrls } from '../core/texture-catalog.js';
 
 // DXGI formats from the contract.
 export const DXGI_BC1_UNORM = 71;
@@ -35,7 +35,8 @@ const ATLAS_ROWS = 2;
 const PAD_FRACTION = 8 / 1024;
 const ALBEDO_TILE = 1024;
 const DETAIL_TILE = 512;
-const NO_FOLD_SHAPES = new Set([LeafShape.Ginkgo, LeafShape.CherryBlossom].map(s => FOLIAGE_CATALOG[s]));
+// Sprays model their fold in the geometry, so their normal map has none baked in.
+const NO_FOLD_SHAPES = new Set([LeafShape.Ginkgo, LeafShape.CherryBlossom, LeafShape.Spruce].map(s => FOLIAGE_CATALOG[s]));
 const SURFACE_MAX_SIZE = 2048;
 
 const FOLIAGE_DIR = 'foliage';
@@ -992,7 +993,26 @@ function tiledAtlas(inner, tile) {
 
 function leafSpeciesParams(speciesId) {
   const f = SPECIES[speciesId].foliage;
-  return { baseHex: f.baseHex, autumnPalette: f.autumnPalette ?? [] };
+  return { baseHex: f.baseHex, remixTint: f.remixTint, remixSunTint: f.remixSunTint, autumnPalette: f.autumnPalette ?? [] };
+}
+
+/**
+ * The leaf's diffuse transmission as one color: the summer tile's albedo through the transmittance rule
+ * of the atlas (`min(1.5 R, 0.9 - R)`, times 0.8 for the average vein mask). The runtime weighs light
+ * reaching a thin-opaque surface from behind by `subsurface_single_scattering_albedo` (shadow rays and
+ * light sampling), so this must be the leaf's own small transmission, not a bright constant.
+ */
+export function leafTransmissionColor(speciesId) {
+  const sp = leafSpeciesParams(speciesId);
+  const key = FOLIAGE_CATALOG[SPECIES[speciesId].foliage.shape] ?? 'oak';
+  // The summer tile: the color map, re-tinted by remixTint / base color when a tint is set.
+  const map = FOLIAGE_COLOR_MEAN[key];
+  const base = hexToLinear(sp.baseHex);
+  const tint = sp.remixTint === undefined || sp.remixTint === null ? base : hexToLinear(sp.remixTint);
+  return map.map((m, k) => {
+    const r = m * tint[k] / base[k];
+    return Math.round(Math.max(0, Math.min(r * TRANSMIT_RATIO, MAX_SCATTER - r)) * 0.8 * 1e4) / 1e4;
+  });
 }
 
 // Autumn tiles match the average shading that the preview gives turned leaves.
@@ -1008,10 +1028,13 @@ function buildLeafSpecies(speciesId, key, images) {
 
   // The color map is albedo. Dividing out the base color leaves the detail that each tile re-tints.
   // The detail keeps its brightness, so the summer tile has the albedo of the color map.
-  const base = hexToLinear(sp.baseHex);
+  // `foliage.remixTint` (optional) re-tints the exported atlas: the summer tile then has that colour times the
+  // map's detail, and the other tiles follow it, so a species can match a scene without a new color map.
+  const mapBase = hexToLinear(sp.baseHex);
   const src = toFloat(images[`${FOLIAGE_DIR}/${key}_Color.jpg`], 'linear');
   const detail = resize(src, size, size);
-  for (let i = 0; i < detail.data.length; i++) detail.data[i] /= base[i % 3];
+  for (let i = 0; i < detail.data.length; i++) detail.data[i] /= mapBase[i % 3];
+  const base = sp.remixTint === undefined || sp.remixTint === null ? mapBase : hexToLinear(sp.remixTint);
 
   const coord = i => (i + 0.5) / size;
   const margin = new Float32Array(size);
@@ -1054,13 +1077,22 @@ function buildLeafSpecies(speciesId, key, images) {
     return (i, k) => (1 + strength * ((n10[i] * 0.6 + n40[i] * 0.4) - 0.5) * 2) * (1 + 0.5 * strength * (hue[k][i] - 0.5));
   };
 
+  // Sunlit (1) and shaded (2) variants. Sunlit needles are only a little lighter: a yellower outer shell
+  // reads as a sick crown on a conifer. `foliage.remixSunTint` ([r, g, b] factors on the base, optional)
+  // sets the sunlit tile of any species.
+  const conifer = CONIFER_SHAPES.has(SPECIES[speciesId].foliage.shape);
+  const sun = sp.remixSunTint ?? (conifer ? [1.1, 1.1, 1.1] : [1.15, 1.12, 0.80]);
   emitTile(0, flat(base));
-  emitTile(1, flat([base[0] * 1.15, base[1] * 1.12, base[2] * 0.80]));
+  emitTile(1, flat(base.map((b, k) => b * sun[k])));
   emitTile(2, flat([base[0] * 0.78, base[1] * 0.88, base[2] * 0.95]));
 
   // Aged leaf: yellowed blade, small brown spots, browned tip and margins.
-  const aged = [0.35, 0.28, 0.08].map((a, k) => base[k] * 0.45 + a * 0.55);
-  const brown = [0.16, 0.09, 0.035];
+  // Evergreen needles age toward a dull olive with dark tips instead: a spruce never yellows
+  // like a broadleaf in late summer, and an orange tile reads as dead branches across the crown.
+  const aged = conifer
+    ? base.map((b, k) => b * [0.9, 0.84, 0.72][k])
+    : [0.35, 0.28, 0.08].map((a, k) => base[k] * 0.45 + a * 0.55);
+  const brown = conifer ? base.map((b, k) => b * [0.75, 0.55, 0.4][k]) : [0.16, 0.09, 0.035];
   const spotA = smoothNoise(rng, size, 90);
   const spotB = smoothNoise(rng, size, 12);
   const edgeNoise = smoothNoise(rng, size, 24);
@@ -1079,7 +1111,8 @@ function buildLeafSpecies(speciesId, key, images) {
     });
   }
 
-  const dry = [0.26, 0.16, 0.075];
+  // Dead needles keep a darker rust than dead broadleaf blades.
+  const dry = conifer ? [0.1, 0.058, 0.028] : [0.26, 0.16, 0.075];
   const m = mottle(0.10);
   emitTile(7, (x, y, i, c) => {
     const dark = 1 - 0.35 * Math.min(1, Math.max(0, margin[x] + 0.6 * tip[y]));

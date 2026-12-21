@@ -98,6 +98,26 @@ export const FOLIAGE_CATALOG = {
   [LeafShape.Willow]: 'willow',
   [LeafShape.Ash]: 'ash',
   [LeafShape.Aspen]: 'aspen',
+  [LeafShape.Spruce]: 'spruce',
+};
+
+/**
+ * Mean linear albedo of each `<key>_Color.jpg` (tests check it against the files). The Remix export
+ * derives the leaves' transmission constant from it without loading the image.
+ */
+export const FOLIAGE_COLOR_MEAN = {
+  oak: [0.0592, 0.1285, 0.0252],
+  maple: [0.0637, 0.1396, 0.0261],
+  birch: [0.0848, 0.1861, 0.0329],
+  elm: [0.0599, 0.1408, 0.0254],
+  sycamore: [0.0742, 0.1550, 0.0279],
+  cherry: [0.0586, 0.1365, 0.0248],
+  cherry_blossom: [0.8330, 0.3603, 0.4824],
+  ginkgo: [0.1003, 0.2052, 0.0333],
+  willow: [0.0856, 0.1657, 0.0404],
+  ash: [0.0751, 0.1570, 0.0334],
+  aspen: [0.1048, 0.2042, 0.0360],
+  spruce: [0.0670, 0.0817, 0.0339],
 };
 
 export function getBundledBarkUrls(preset, basePrefix = './textures/bark') {

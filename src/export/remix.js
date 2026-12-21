@@ -9,6 +9,10 @@ import { BARK_CATALOG, FOLIAGE_CATALOG } from '../core/texture-catalog.js';
 import { LOD_PRESETS } from '../core/tree.js';
 import { foliageNormalsForPathTracing } from './usd.js';
 import { writeUsdc } from './usdc.js';
+import { leafTransmissionColor } from './remix-textures.js';
+
+// Trees whose id is not a species (custom parameter sets) take this species' leaf color.
+const DEFAULT_LEAF_SPECIES = 'white_oak';
 import { hasExposedWood, splitWoodGeometry } from './wood-parts.js';
 
 /** Units offered for the Remix export, as meters per unit. */
@@ -210,7 +214,7 @@ function meshPrim({ name, geometry, materialPath, doubleSided, frame, normals, s
   };
 }
 
-function materialPrim({ name, textures, wrap, thinOpaque = false }) {
+function materialPrim({ name, textures, wrap, thinOpaque = false, transmission = null }) {
   const input = (inputName, typeName, value) => ({ name: `inputs:${inputName}`, typeName, value });
   const tex = (inputName, file) => (file
     ? [{ ...input(inputName, 'asset', `./textures/${file}`), colorSpace: 'auto' }]
@@ -227,9 +231,13 @@ function materialPrim({ name, textures, wrap, thinOpaque = false }) {
       ...tex('reflectionroughness_texture', textures.roughness),
       ...(thinOpaque ? [
         ...tex('subsurface_transmittance_texture', textures.transmittance),
+        // The runtime weighs light from behind a thin-opaque surface by the single scattering albedo:
+        // per texel from the transmittance atlas, or the leaf's own transmission color without texture maps.
+        ...tex('subsurface_single_scattering_texture', textures.transmittance),
         // A measurement distance above zero makes the material thin-opaque (transmissive).
         input('subsurface_measurement_distance', 'float', 0.01),
-        input('subsurface_single_scattering_albedo', 'color3f', [0.7, 0.8, 0.45]),
+        input('subsurface_single_scattering_albedo', 'color3f', transmission),
+        input('subsurface_transmittance_color', 'color3f', transmission),
       ] : []),
       input('metallic_constant', 'float', 0),
       input('opacity_constant', 'float', 1),
@@ -307,7 +315,10 @@ export function buildRemixAsset(tree, geometries, opts = {}) {
           children: [
             materialPrim({ name: 'Bark', textures: textures.bark, wrap: WRAP_REPEAT }),
             ...(exposed ? [materialPrim({ name: 'ExposedWood', textures: textures.exposedWood, wrap: WRAP_CLAMP })] : []),
-            materialPrim({ name: 'Leaves', textures: textures.leaf, wrap: WRAP_CLAMP, thinOpaque: true }),
+            materialPrim({
+              name: 'Leaves', textures: textures.leaf, wrap: WRAP_CLAMP, thinOpaque: true,
+              transmission: leafTransmissionColor(SPECIES[tree.params.id] ? tree.params.id : DEFAULT_LEAF_SPECIES),
+            }),
           ],
         },
       ],
