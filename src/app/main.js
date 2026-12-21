@@ -482,7 +482,7 @@ document.getElementById('input-load-json').addEventListener('change', async (e) 
 });
 
 // Repeatable screenshot setup for headless capture, e.g. ?shot=macro&species=sugar_maple&lod=lod1 (or &tris=N)
-// (shot: full, trunk, seams, under, near or macro; see StudioScene.focusPreset).
+// (shot: full, trunk, base, seams, under, near or macro; see StudioScene.focusPreset).
 const shotParams = new URLSearchParams(location.search);
 const shotCam = shotParams.get('shot');
 if (shotCam) {
@@ -504,6 +504,8 @@ if (shotCam) {
     state.targetTris = Number(shotParams.get('tris'));
     state.leafTier = 'hero';
   }
+  // Bare wood (no foliage), e.g. &bare=1.
+  if (shotParams.has('bare')) state.bareWood = true;
   if (shotParams.has('density')) tree.params.foliage.density = Number(shotParams.get('density'));
   state.windEnabled = false;
   if (shotParams.has('crease')) tree.params.foliage.midribCrease = true;

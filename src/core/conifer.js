@@ -181,8 +181,9 @@ function growLimb({ params, rng, addNode, host, az, t, profile, k, ground, step,
   }
 
   // Side shoots: alternate left and right along the outer part of the limb, forward and hanging a little
-  // (Norway spruce side shoots hang from the limbs in a comb). Low limbs are bare near the stem.
-  const bare = (g.bareInner ?? 0.18) + 0.22 * Math.max(0, 1 - t / 0.33);
+  // (Norway spruce side shoots hang from the limbs in a comb). Low limbs are bare near the stem (`bareLow` more
+  // of their length at the ground, fading out by a third of the height), so the trunk shows under the skirt.
+  const bare = (g.bareInner ?? 0.18) + (g.bareLow ?? 0.22) * Math.max(0, 1 - t / 0.33);
   const hang = (g.sideHang ?? 22) * (1 - 0.5 * t) * DEG;
   const fwd = (g.sideAngle ?? 52) * DEG;
   for (let i = 0; i < limb.length - 1; i++) {

@@ -814,8 +814,9 @@ export const SPECIES = {
     latin: 'Picea abies',
     seed: 47711,
     height: 24.0,
-    // Conifers: trunkRatio is where the lowest whorl starts (the skirt reaches close to the ground).
-    trunkRatio: 0.03,
+    // Conifers: trunkRatio is where the lowest whorl starts. Its limbs sag down into a skirt about a metre
+    // above the ground, with the trunk, ground and sky showing under them.
+    trunkRatio: 0.16,
     trunkLean: 0.02,
     trunkSinuosity: 0.05,
     buttressFlutes: 5,
@@ -843,9 +844,11 @@ export const SPECIES = {
       limbPitch: [-10, 20],
       limbSag: 34,
       tipUpturn: 24,
-      // The skirt: the lowest limbs sag to about half a metre above the ground.
-      skirtFloor: 0.022,
+      // The skirt: the lowest limbs sag to no lower than about a metre above the ground and are bare near the
+      // stem (`bareLow`).
+      skirtFloor: 0.04,
       bareInner: 0.22,
+      bareLow: 0.35,
       // Side shoots alternate left and right in one flat comb along the limb: long, thin strands that bend
       // down along their length (`sideDroop`). The long ones (over 4.5 needle lengths) carry two pairs of
       // short shoots, three over 7 needle lengths.
@@ -858,7 +861,7 @@ export const SPECIES = {
       tipRadius: 0.006,
       // A spruce has few shoot tips for its size (third-order pairs on the long side shoots only), so its pipe
       // exponent is low: otherwise the trunk would come out thin (about 0.5 m base radius at 24 m).
-      pipeExponent: 2.1,
+      pipeExponent: 2.25,
       baseRadiusScale: 0.95,
       maxBranchOrder: 3,
       weepingStrength: 0,
@@ -887,7 +890,9 @@ export const SPECIES = {
       tint: 0xd6ccc4,
       uvScale: { x: 1.4, y: 1.0 },
       burls: 0.15,
-      damage: 0.20,
+      // No wounds or knotholes: the short bole under the skirt is seen up close, and they would crowd into it
+      // as pale patches of bare wood.
+      damage: 0,
       // Little lichen and weathering: on thin limbs the pale patches read as bleached sticks in the crown.
       weathering: 0.3,
       moss: 0.25,

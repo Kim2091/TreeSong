@@ -216,6 +216,11 @@ export class StudioScene {
     } else if (preset === 'trunk') {
       target.set(0, Math.max(1.1, crownBase * 0.42), 0);
       pos.set(2.1, Math.max(1.25, crownBase * 0.46), 3.1);
+    } else if (preset === 'base') {
+      // The trunk base and root flare, from a little above the ground.
+      const rb = tree.skeleton?.trunkBaseRadius ?? 0.4;
+      target.set(0, rb * 1.2, 0);
+      pos.set(rb * 4, rb * 1.5, rb * 6);
     } else if (preset === 'seams') {
       target.set(0, crownBase * 1.08, 0);
       pos.set(2.8, crownBase * 0.95, 3.6);

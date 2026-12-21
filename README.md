@@ -9,7 +9,7 @@ A procedural tree generator for RTX Remix. It runs in the browser, with nothing 
 ## Features
 
 - 13 species: white oak, sugar maple, red maple (autumn), silver birch, American elm, American sycamore, wild cherry, cherry blossom, ginkgo, weeping willow, white ash, quaking aspen and Norway spruce
-- Conifers: open tiers of whorled limbs that sag and turn up at the tips, a skirt of low limbs that stops just above the ground, side shoots alternating in a flat comb with a pair of short shoots on the long ones, a needled leader at the top, and every shoot clothed in single needle triangles (five ranks round its top and sides, each needle starting at its own point, shorter toward each shoot's tip); the triangle budget sets how closely the needles sit along the shoots, never how long they are; the crown can follow a measured outline (`crown.profile`)
+- Conifers: open tiers of whorled limbs that sag and turn up at the tips, a skirt of drooping low limbs that stops about a metre above the ground with the trunk showing under it, side shoots alternating in a flat comb with a pair of short shoots on the long ones, a needled leader at the top, and every shoot clothed in single needle triangles (five ranks round its top and sides, each needle starting at its own point, shorter toward each shoot's tip); the triangle budget sets how closely the needles sit along the shoots, never how long they are; the crown can follow a measured outline (`crown.profile`)
 - Opaque leaf geometry, so there is no alpha testing to pay for when path tracing
 - High Poly and Ultra trees for close-ups, with modeled lobes, teeth, stalks and flower parts
 - Controls for seed, shape, leaf density, autumn color, leaf wear and bark damage

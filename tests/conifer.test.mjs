@@ -277,6 +277,27 @@ test('conifer budgets: the triangles follow the budget smoothly, the LODs stay i
   tree.dispose();
 });
 
+test('spruce skirt: open under the lowest limbs, no bare-wood patches on the bole', () => {
+  const tree = new TreeSongTree('norway_spruce');
+  const H = tree.params.height;
+  const { wood, foliage } = tree.buildGeometries({ ...LOD_PRESETS.remixLite, targetTris: 160000 });
+  const pos = foliage.attributes.position.array;
+  let low = Infinity, below = 0;
+  const n = pos.length / 3;
+  for (let i = 1; i < pos.length; i += 3) {
+    low = Math.min(low, pos[i]);
+    if (pos[i] < 0.08 * H) below++;
+  }
+  // nothing hangs to the ground, and only the skirt's drooping tips reach under 2 m (of a 24 m tree)
+  assert.ok(low > 0.035 * H, `lowest needles at ${low.toFixed(2)} m`);
+  assert.ok(below / n < 0.03, `${(100 * below / n).toFixed(1)}% of the needles below ${(0.08 * H).toFixed(1)} m`);
+  // the bole carries no wounds, chips or knotholes (their bare wood reads as a pale patch under the skirt);
+  // the dead snags keep their broken ends
+  const { activeWounds, activeChips, activeHollows } = wood.userData.woodStats;
+  assert.deepEqual([activeWounds, activeChips, activeHollows], [0, 0, 0]);
+  wood.dispose(); foliage.dispose(); tree.dispose();
+});
+
 test('a spruce fills a 160k budget, a narrow crown too', () => {
   const narrow = [[0, 0.17], [0.15, 0.19], [0.35, 0.15], [0.6, 0.1], [0.85, 0.04], [1, 0]];
   for (const overrides of [{}, { crown: { profile: narrow } }]) {

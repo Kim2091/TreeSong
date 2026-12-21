@@ -346,7 +346,7 @@ export const MAX_NEEDLE_STATIONS = 48;
  * (its budget spreads the rings far wider); a narrow crown with little shoot length can, and then still fills
  * a large budget.
  */
-export const NEEDLE_MIN_SPACING = 0.08;
+export const NEEDLE_MIN_SPACING = 0.07;
 // Roll round the shoot from its left side over the top to its right side (0 left, pi / 2 up, pi right).
 const NEEDLE_RANKS = [0, 0.85, 1.6, 2.3, Math.PI];
 /** Needle length in segment units: a full segment is two needle lengths. */
