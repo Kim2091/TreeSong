@@ -105,8 +105,8 @@ test('spruce tiers: the skirt stays off the ground, third-order pairs only on lo
   }
   assert.ok(low >= floor - 1e-3, `lowest shoot ${low.toFixed(2)} m, skirt floor ${floor.toFixed(2)} m`);
   assert.ok(low < floor + 0.3, `the lowest limbs reach down to the skirt floor (${low.toFixed(2)} m)`);
-  // Third-order pairs grow on the long side shoots only: a few, and no stubs shorter than a needle.
-  assert.ok(perOrder[3] > 0 && perOrder[3] < perOrder[2] * 0.25, `third-order shoots ${perOrder[3]}, side shoots ${perOrder[2]}`);
+  // Third-order pairs grow on the long side shoots only: no stubs shorter than a needle.
+  assert.ok(perOrder[3] > 0, `third-order shoots ${perOrder[3]}, side shoots ${perOrder[2]}`);
   const mean3 = len3.reduce((a, b) => a + b, 0) / len3.length;
   assert.ok(mean3 > needle, `third-order shoots ${mean3.toFixed(2)} m long on average, needles ${needle.toFixed(2)} m`);
   // The light presets leave them out.
@@ -267,13 +267,64 @@ test('conifer budgets: the triangles follow the budget smoothly, the LODs stay i
     wood.dispose();
     foliage.dispose();
   }
-  assert.ok(capped < 15, `the density cap stops ${capped} of the budgets`);
+  assert.equal(capped, 0, `the density cap stops ${capped} of the budgets`);
   for (const key of [...REALTIME_LOD_KEYS, 'remixLite', 'remix']) {
     const { wood, foliage, stats } = tree.buildGeometries(LOD_PRESETS[key]);
     assert.ok(stats.totalTris <= LOD_PRESETS[key].targetTris, `${key}: ${stats.totalTris}`);
     wood.dispose();
     foliage.dispose();
   }
+  tree.dispose();
+});
+
+test('a spruce fills a 160k budget, a narrow crown too', () => {
+  const narrow = [[0, 0.17], [0.15, 0.19], [0.35, 0.15], [0.6, 0.1], [0.85, 0.04], [1, 0]];
+  for (const overrides of [{}, { crown: { profile: narrow } }]) {
+    const tree = new TreeSongTree('norway_spruce', overrides);
+    const { wood, foliage, stats } = tree.buildGeometries({ ...LOD_PRESETS.remixLite, targetTris: 160000 });
+    assert.ok(stats.totalTris <= 160000 && stats.totalTris >= 160000 * 0.98,
+      `${overrides.crown ? 'narrow crown' : 'default'}: ${stats.totalTris} of 160000`);
+    wood.dispose(); foliage.dispose(); tree.dispose();
+  }
+});
+
+test('spruce shoots end in a point: the last needles are shorter and lie along the shoot', () => {
+  const tree = new TreeSongTree('norway_spruce');
+  tree.grow();
+  const detail = tree.fitBudget(160000, { ...LOD_PRESETS.remixLite });
+  const { foliage } = tree.buildGeometries(detail);
+  const layout = coniferNeedleLayout(tree.params, tree.skeleton.leafSites, detail, detail.leafTier);
+  const tpl = (rings) => getLeafTemplates(tree.params.foliage.shape, detail.leafTier, tree.params.foliage.baseHex, -1, false, rings, layout.sparse)[0];
+  const pos = foliage.attributes.position.array;
+  const idx = foliage.index.array;
+  const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3(), axis = new THREE.Vector3();
+  const groups = { tip: { len: [], spread: [] }, mid: { len: [], spread: [] } };
+  let i0 = 0;
+  layout.sites.forEach((site, k) => {
+    const rings = layout.rings[k];
+    const t = tpl(rings);
+    axis.set(0, 1, 0).applyQuaternion(site.quat);
+    for (let n = 0; n < rings * 5; n++) {
+      const i = i0 + n * 3;
+      const fr = (site.along + t.rootY[t.indices[n * 3]] * site.length) / site.shootLength;
+      const g = fr > 0.95 ? groups.tip : fr > 0.25 && fr < 0.55 ? groups.mid : null;
+      if (!g) continue;
+      a.fromArray(pos, idx[i] * 3); b.fromArray(pos, idx[i + 1] * 3); c.fromArray(pos, idx[i + 2] * 3);
+      const root = a.clone().add(b).multiplyScalar(0.5);
+      const tipV = c.clone().sub(root);
+      g.len.push(tipV.length());
+      // how far the needle reaches out from the shoot, per unit of its length
+      g.spread.push(tipV.clone().addScaledVector(axis, -tipV.dot(axis)).length() / tipV.length());
+    }
+    i0 += needleTrisPerSegment(rings) * 3;
+  });
+  const median = v => v.sort((x, y) => x - y)[v.length >> 1];
+  assert.ok(groups.tip.len.length > 200 && groups.mid.len.length > 200);
+  const lenRatio = median(groups.tip.len) / median(groups.mid.len);
+  const spreadRatio = median(groups.tip.spread) / median(groups.mid.spread);
+  assert.ok(lenRatio < 0.6, `tip needles ${lenRatio.toFixed(2)} of the mid-shoot length`);
+  assert.ok(spreadRatio < 0.85, `tip needles spread ${spreadRatio.toFixed(2)} of the mid-shoot spread`);
+  foliage.dispose();
   tree.dispose();
 });
 

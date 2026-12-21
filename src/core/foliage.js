@@ -341,8 +341,12 @@ function makeGinkgoTemplate(tier, baseHex, variant, damagePattern) {
 export const NEEDLE_STATIONS = Object.freeze({ ultra: 12, high: 8, hero: 4, mid: 2, far: 1 });
 /** The most rings one leaf site carries (a site is at most 1.5 segments long, at density 2.5 about 44 rings). */
 export const MAX_NEEDLE_STATIONS = 48;
-/** The closest needle rings sit at density 1, in needle lengths along the shoot. */
-export const NEEDLE_MIN_SPACING = 0.17;
+/**
+ * The closest needle rings sit at density 1, in needle lengths along the shoot. A full crown never gets there
+ * (its budget spreads the rings far wider); a narrow crown with little shoot length can, and then still fills
+ * a large budget.
+ */
+export const NEEDLE_MIN_SPACING = 0.08;
 // Roll round the shoot from its left side over the top to its right side (0 left, pi / 2 up, pi right).
 const NEEDLE_RANKS = [0, 0.85, 1.6, 2.3, Math.PI];
 /** Needle length in segment units: a full segment is two needle lengths. */
@@ -354,6 +358,13 @@ const NEEDLE_WIDTH_SPARSE = 0.24 * NEEDLE_LENGTH;
 const NEEDLE_CORE = 0.16 * NEEDLE_LENGTH;
 const CORE_SIDES = 3;
 const SPARSE_RINGS = 2.5;
+// Shoot tips: the taper covers the last SHOOT_TAPER_NEEDLES needle lengths of a shoot (at most
+// SHOOT_TAPER_SHARE of it); at the very tip the needles are SHOOT_TIP_SHORTEN shorter and fold
+// SHOOT_TIP_FOLD of their spread in toward the shoot.
+const SHOOT_TAPER_NEEDLES = 2.5;
+const SHOOT_TAPER_SHARE = 0.7;
+const SHOOT_TIP_SHORTEN = 0.6;
+const SHOOT_TIP_FOLD = 0.45;
 
 // Sparse segments (one or two rings) leave out the core: its triangles go to more needles instead.
 const coreSides = stations => (stations <= 2 ? 0 : CORE_SIDES);
@@ -1105,24 +1116,27 @@ export function buildFoliageGeometry(skeleton, detail = {}) {
 
     const vCount = tpl.positions.length / 3;
     const iCount = tpl.indices.length;
-    const taper = conifer && site.terminal;
     const rootY = tpl.rootY;
     const axial = site.length ?? site.size;
+    // A conifer shoot tapers to a point: over its last stretch (most of a short shoot) the needles shorten
+    // and lean forward along the shoot, so a shoot ends in a point, not a star of needles round its tip.
+    const shootLen = site.shootLength ?? 0;
+    const taperLen = Math.min(SHOOT_TAPER_SHARE * shootLen, SHOOT_TAPER_NEEDLES * site.size * NEEDLE_LENGTH);
+    const taperFrom = shootLen - taperLen;
     for (let j = 0; j < vCount; j++) {
       const s3 = j * 3;
       const d3 = (vStart + j) * 3;
       pt.fromArray(tpl.positions, s3);
-      // A conifer shoot's last segment tapers: its needles shorten toward the tip, so shoots end in a
-      // point instead of a blunt brush (the template stays the same, the needles just lie closer in).
-      if (taper) {
-        const k = 1 - 0.45 * THREE.MathUtils.smoothstep(pt.y, 0.5, 1.05);
-        pt.x *= k;
-        pt.z *= k;
-      }
       if (rootY) {
         // Needle roots spread along the site's real length; the needles themselves keep the needle size.
         const ry = rootY[j];
-        pt.set(pt.x * size, (pt.y - ry) * size + ry * axial, pt.z * size);
+        let k = 1, kr = 1;
+        if (taperLen > 0) {
+          const t = THREE.MathUtils.clamp(((site.along ?? 0) + ry * axial - taperFrom) / taperLen, 0, 1);
+          k = 1 - SHOOT_TIP_SHORTEN * t;
+          kr = 1 - SHOOT_TIP_FOLD * t;
+        }
+        pt.set(pt.x * k * kr * size, (pt.y - ry) * k * size + ry * axial, pt.z * k * kr * size);
         flex[vStart + j] = pt.y;
         pt.applyQuaternion(site.quat).add(site.origin);
       } else {

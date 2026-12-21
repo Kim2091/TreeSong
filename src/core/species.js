@@ -846,17 +846,19 @@ export const SPECIES = {
       // The skirt: the lowest limbs sag to about half a metre above the ground.
       skirtFloor: 0.022,
       bareInner: 0.22,
-      // Side shoots alternate left and right in one flat comb along the limb and hang a little; the long
-      // ones (over 4.5 needle lengths) carry a pair of short shoots.
-      sideLength: 0.42,
+      // Side shoots alternate left and right in one flat comb along the limb: long, thin strands that bend
+      // down along their length (`sideDroop`). The long ones (over 4.5 needle lengths) carry two pairs of
+      // short shoots, three over 7 needle lengths.
+      sideLength: 0.6,
       sideAngle: 51,
       sideHang: 30,
+      sideDroop: 1.2,
       sidePairs: 0,
-      thirdPairs: 1,
+      thirdPairs: 3,
       tipRadius: 0.006,
       // A spruce has few shoot tips for its size (third-order pairs on the long side shoots only), so its pipe
-      // exponent is low: otherwise the trunk would come out thin (about 0.48 m base radius at 24 m).
-      pipeExponent: 1.95,
+      // exponent is low: otherwise the trunk would come out thin (about 0.5 m base radius at 24 m).
+      pipeExponent: 2.1,
       baseRadiusScale: 0.95,
       maxBranchOrder: 3,
       weepingStrength: 0,

@@ -35,7 +35,7 @@ The export has AperturePBR materials, DDS textures, octahedral normal maps and l
 | Hero (default) | 60k to 250k | Simple outlines, folded at the midrib | Most trees |
 | Lite | 50k to 200k | Simple outlines, simpler wood | Trees repeated many times |
 
-The triangle counts are for the 13 species at 100% leaf density. **Leaf Density** goes from 50% to 250% and leaves the branches as they are. Dense trees are capped at 3M triangles for High Poly and 6M for Ultra, and leaves are thinned to fit. On a conifer, density sets how closely the needles may sit along the shoots, not how long they are: a large budget stops at that limit, so a spruce at 100% stays near 150k triangles even on the larger presets.
+The triangle counts are for the 13 species at 100% leaf density. **Leaf Density** goes from 50% to 250% and leaves the branches as they are. Dense trees are capped at 3M triangles for High Poly and 6M for Ultra, and leaves are thinned to fit. On a conifer, density sets how closely the needles may sit along the shoots, not how long they are; the triangle budget spreads the needles along the shoots, so a full crown stays airy and a narrow one still fills its budget.
 
 High Poly and Ultra need more memory and VRAM, in the browser and in the game. In the browser they take a few seconds to build and show, and the largest exports can need several GB of RAM.
 

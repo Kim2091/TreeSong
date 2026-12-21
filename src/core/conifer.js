@@ -203,8 +203,10 @@ function growLimb({ params, rng, addNode, host, az, t, profile, k, ground, step,
       let sNode = limb[i];
       let d = d0.clone();
       const shoot = [];
+      // The shoot bends down along its length (`sideDroop`): long shoots hang as drooping strands.
+      const droop = Math.sin(hang) * (g.sideDroop ?? 0.35) * rng.range(0.8, 1.2);
       for (let k = 1; k <= n2; k++) {
-        d.y -= Math.sin(hang) * 0.35 / n2;
+        d.y -= droop / n2;
         d.normalize();
         const p = sNode.pos.clone().addScaledVector(d, ls / n2);
         p.y = Math.max(p.y, ground);
@@ -212,10 +214,10 @@ function growLimb({ params, rng, addNode, host, az, t, profile, k, ground, step,
         shoot.push(sNode);
       }
       // Third-order pairs along the long side shoots only (over about 4.5 needle lengths), shorter toward
-      // the shoot's tip: the fine herringbone that fills a spruce's sprays (`thirdPairs` of them at most, by
-      // the shoot's length). Shorter shoots get none: stubs would only make tufts of needles.
+      // the shoot's tip: the fine herringbone that fills a spruce's sprays. Two pairs, three on shoots over
+      // 7 needle lengths (`thirdPairs` at most). Shorter shoots get none: stubs would only make tufts.
       const pairs = ls > needle * THIRD_ORDER_MIN_NEEDLES
-        ? Math.min(g.thirdPairs ?? 1, Math.floor(ls / (step * 1.1)))
+        ? Math.min(g.thirdPairs ?? 1, 2 + (ls > needle * 7 ? 1 : 0), Math.floor(ls / (step * 1.1)))
         : 0;
       for (let q = 0; q < pairs && shoot.length >= 2; q++) {
         const fq = pairs === 1 ? 0.5 : 0.3 + (0.48 * q) / (pairs - 1);
@@ -307,6 +309,10 @@ export function coniferLeafSites({ params, chains, crown, rng, makeLeafQuat }) {
         quat: makeLeafQuat(axis, rng.signed() * 0.2),
         size: segment,
         length: segLen,
+        // where the site starts along the needled stretch of its shoot, and that stretch's length (the shoot
+        // tip's taper, foliage.js)
+        along: s * segLen,
+        shootLength: len,
         order,
         canopyDepth: THREE.MathUtils.clamp(depth * 0.85 + (1 - heightFrac) * 0.1, 0, 1),
         heightFrac,
