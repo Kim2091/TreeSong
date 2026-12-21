@@ -846,15 +846,17 @@ export const SPECIES = {
       // The skirt: the lowest limbs sag to about half a metre above the ground.
       skirtFloor: 0.022,
       bareInner: 0.22,
-      // Side shoots alternate left and right in one flat comb along the limb and hang a little; up to
-      // three pairs of short shoots on each of them.
+      // Side shoots alternate left and right in one flat comb along the limb and hang a little; the long
+      // ones (over 4.5 needle lengths) carry a pair of short shoots.
       sideLength: 0.42,
       sideAngle: 51,
       sideHang: 30,
       sidePairs: 0,
-      thirdPairs: 3,
+      thirdPairs: 1,
       tipRadius: 0.006,
-      pipeExponent: 2.3,
+      // A spruce has few shoot tips for its size (third-order pairs on the long side shoots only), so its pipe
+      // exponent is low: otherwise the trunk would come out thin (about 0.48 m base radius at 24 m).
+      pipeExponent: 1.95,
       baseRadiusScale: 0.95,
       maxBranchOrder: 3,
       weepingStrength: 0,
@@ -864,7 +866,7 @@ export const SPECIES = {
       phyllotaxis: 'needles',
       // Shoot segment length (m), two needle lengths: every segment is a leaf site clothed in needles
       // (foliage.js). Needles about 0.015 of the height long: a few times a real needle, so they read
-      // from a distance; how densely they sit is set by the triangle budget.
+      // from a distance; how densely they sit is set by the triangle budget (and capped by the density).
       leafSize: 0.72,
       leafVariance: 0,
       leavesPerTip: 0,

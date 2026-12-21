@@ -5,7 +5,10 @@ import { fileURLToPath } from 'node:url';
 import * as THREE from 'three';
 import { SPECIES, SPECIES_LIST, LeafShape, CONIFER_SHAPES } from '../src/core/species.js';
 import { TreeSongTree, LOD_PRESETS, REALTIME_LOD_KEYS } from '../src/core/tree.js';
-import { getLeafTemplates, NEEDLE_STATIONS, NEEDLE_LENGTH, needleTrisPerSegment } from '../src/core/foliage.js';
+import {
+  getLeafTemplates, NEEDLE_STATIONS, NEEDLE_LENGTH, needleTrisPerSegment, coniferNeedleLayout, coniferNeedleLength,
+  minNeedleSpacing,
+} from '../src/core/foliage.js';
 import { isConifer, coniferCrown } from '../src/core/conifer.js';
 import { buildRemixAsset, remixTextureSet } from '../src/export/remix.js';
 import { createNodeRemixTextureProvider } from '../src/cli/remix-images.js';
@@ -55,7 +58,9 @@ test('Norway spruce is a conifer: whorled frame, grounded leader, no floating sh
   const { chains } = tree.skeleton;
   const trunk = chains.find(c => c.isTrunk);
   assert.ok(trunk.sections[0].pos.y <= 0.1, 'leader starts at the ground');
-  assert.ok(trunk.sections.at(-1).pos.y > sp.height * 0.9, 'the leader reaches the top');
+  // (the pipe model may end the trunk chain below the top and carry the leader on as an order-0 branch)
+  const leaderTop = Math.max(...chains.filter(c => !c.isRoot && c.order === 0).map(c => c.sections.at(-1).pos.y));
+  assert.ok(leaderTop > sp.height * 0.98, `the leader reaches the top (${leaderTop.toFixed(2)} m)`);
   assert.ok(trunk.sections[0].radius > trunk.sections.at(-1).radius, 'the leader tapers');
   for (const ch of chains) {
     if (ch.parentChainId < 0 || ch.isRoot || ch.isSnag) continue;
@@ -64,13 +69,13 @@ test('Norway spruce is a conifer: whorled frame, grounded leader, no floating sh
     assert.ok(d < 0.002, `shoot chain ${ch.id} floats ${d.toFixed(4)} m from its parent`);
   }
   assert.ok(chains.length > 500, `a spruce has many limbs and shoots (${chains.length} chains)`);
-  assert.ok(tree.skeleton.leafSites.length > 2500, `needled segments along every shoot (${tree.skeleton.leafSites.length})`);
+  assert.ok(tree.skeleton.leafSites.length > 1200, `needled segments along every shoot (${tree.skeleton.leafSites.length})`);
 
   let prev = Infinity;
   for (const key of REALTIME_LOD_KEYS) {
     const preset = LOD_PRESETS[key];
     const stats = tree.rebuild(preset);
-    assert.ok(stats.totalTris <= preset.targetTris * 1.02, `${key}: ${stats.totalTris} over ${preset.targetTris}`);
+    assert.ok(stats.totalTris <= preset.targetTris, `${key}: ${stats.totalTris} over ${preset.targetTris}`);
     assert.ok(stats.totalTris <= prev, `${key}: LODs must not grow`);
     assert.ok(stats.foliageTris > stats.totalTris * 0.3, `${key}: most of the budget goes to needles`);
     for (const geom of [tree.woodMesh.geometry, tree.foliageMesh.geometry]) {
@@ -82,44 +87,60 @@ test('Norway spruce is a conifer: whorled frame, grounded leader, no floating sh
   tree.dispose();
 });
 
-test('spruce tiers: the skirt stays off the ground, side shoots carry third-order pairs, shoot tips taper', () => {
+test('spruce tiers: the skirt stays off the ground, third-order pairs only on long shoots, shoot tips taper', () => {
   const tree = new TreeSongTree('norway_spruce');
   tree.grow();
   const H = tree.params.height;
   const floor = H * tree.params.growth.skirtFloor;
+  const needle = coniferNeedleLength(tree.params);
   const { chains, leafSites } = tree.skeleton;
   let low = Infinity;
   const perOrder = [0, 0, 0, 0];
+  const len3 = [];
   for (const c of chains) {
     if (c.isRoot || c.isSnag || c.isTrunk) continue;
     perOrder[c.order]++;
+    if (c.order === 3) len3.push(c.length);
     for (const s of c.sections) low = Math.min(low, s.pos.y);
   }
   assert.ok(low >= floor - 1e-3, `lowest shoot ${low.toFixed(2)} m, skirt floor ${floor.toFixed(2)} m`);
   assert.ok(low < floor + 0.3, `the lowest limbs reach down to the skirt floor (${low.toFixed(2)} m)`);
-  assert.ok(perOrder[3] > perOrder[2], `fine third-order shoots (${perOrder[3]}) outnumber side shoots (${perOrder[2]})`);
+  // Third-order pairs grow on the long side shoots only: a few, and no stubs shorter than a needle.
+  assert.ok(perOrder[3] > 0 && perOrder[3] < perOrder[2] * 0.25, `third-order shoots ${perOrder[3]}, side shoots ${perOrder[2]}`);
+  const mean3 = len3.reduce((a, b) => a + b, 0) / len3.length;
+  assert.ok(mean3 > needle, `third-order shoots ${mean3.toFixed(2)} m long on average, needles ${needle.toFixed(2)} m`);
+  // The light presets leave them out.
+  for (const tier of ['mid', 'far']) {
+    const { sites } = coniferNeedleLayout(tree.params, leafSites, { needleSpacing: 0.2 }, tier);
+    assert.ok(sites.length > 0 && sites.every(s => s.order < 3), `${tier}: no third-order needles`);
+  }
+  assert.ok(coniferNeedleLayout(tree.params, leafSites, { needleSpacing: 0.2 }, 'hero').sites.some(s => s.order === 3));
 
   // A shoot's last segment is narrower than the one before it: its needles lie closer in toward the tip.
-  // remixLite keeps every site in order, each with the same number of vertices.
-  const { foliage } = tree.buildGeometries(LOD_PRESETS.remixLite);
+  // The geometry holds the sites of coniferNeedleLayout in order, each its template's vertex count.
+  const detail = tree.fitBudget(LOD_PRESETS.remixLite.targetTris, LOD_PRESETS.remixLite);
+  const { foliage } = tree.buildGeometries(detail);
+  const layout = coniferNeedleLayout(tree.params, leafSites, detail, detail.leafTier);
   const pos = foliage.attributes.position.array;
-  const V = pos.length / 3 / leafSites.length;
-  assert.ok(Number.isInteger(V), 'one template per site');
   const spread = { tip: [], inner: [] };
   const p = new THREE.Vector3();
   const axis = new THREE.Vector3();
-  for (const site of leafSites) {
+  let v0 = 0;
+  layout.sites.forEach((site, k) => {
+    const V = getLeafTemplates(tree.params.foliage.shape, detail.leafTier, tree.params.foliage.baseHex, -1, false, layout.rings[k], layout.sparse)[0].positions.length / 3;
     axis.set(0, 1, 0).applyQuaternion(site.quat);
     let sum = 0, n = 0;
     for (let j = 0; j < V; j++) {
-      p.fromArray(pos, (site.index * V + j) * 3).sub(site.origin);
-      const along = p.dot(axis) / site.size;
+      p.fromArray(pos, (v0 + j) * 3).sub(site.origin);
+      const along = p.dot(axis) / site.length;
       if (along < 0.75) continue;
       sum += p.addScaledVector(axis, -p.dot(axis)).length() / site.size;
       n++;
     }
-    if (n) (site.terminal ? spread.tip : spread.inner).push(sum / n);
-  }
+    v0 += V;
+    if (n && site.length > site.size * 0.5) (site.terminal ? spread.tip : spread.inner).push(sum / n);
+  });
+  assert.equal(v0, pos.length / 3, 'every vertex belongs to a site of the layout');
   const mean = a => a.reduce((x, y) => x + y, 0) / a.length;
   assert.ok(spread.tip.length > 100 && spread.inner.length > 100);
   assert.ok(mean(spread.tip) < mean(spread.inner) * 0.8,
@@ -172,6 +193,15 @@ test('conifer shoots are single needle triangles, opaque, round the top and side
         const want = stations ?? NEEDLE_STATIONS[tier];
         assert.equal(tpl.indices.length / 3, needleTrisPerSegment(want), `${tier}/${want}: triangles`);
         assert.equal(tpl.needleCount, want * 5);
+        // Every needle has its own root height: the five of a ring never start from one point.
+        const roots = [];
+        for (let t = 0; t < tpl.needleCount; t++) roots.push(tpl.rootY[tpl.indices[t * 3]]);
+        for (let r = 0; r < want; r++) {
+          const ring = roots.filter(y => Math.floor(y * want) === r).sort((x, y) => x - y);
+          if (ring.length < 2) continue;
+          assert.ok((ring.at(-1) - ring[0]) * want > 0.4, `${tier}/${want}: ring ${r} spans ${(ring.at(-1) - ring[0]).toFixed(3)}`);
+          for (let i = 1; i < ring.length; i++) assert.ok((ring[i] - ring[i - 1]) * want > 0.05, `${tier}/${want}: two needles of ring ${r} start together`);
+        }
         assert.ok(tpl.uvs.every(x => x >= 0 && x <= 1), 'UVs inside the palette');
         const p = tpl.positions;
         let tipZ = 0;
@@ -200,28 +230,107 @@ test('conifer shoots are single needle triangles, opaque, round the top and side
   tree.dispose();
 });
 
-test('a conifer spends its budget on needle rings and keeps every shoot segment', () => {
+test('a conifer spends its budget on needle-ring spacing and keeps every shoot', () => {
   const tree = new TreeSongTree('norway_spruce');
   tree.grow();
   const sites = tree.skeleton.leafSites.length;
-  const rich = tree.fitBudget(240000, { leafTier: 'hero' });
-  const lean = tree.fitBudget(120000, { leafTier: 'hero' });
+  const rich = tree.fitBudget(120000, { leafTier: 'hero' });
+  const lean = tree.fitBudget(60000, { leafTier: 'hero' });
   assert.equal(rich.maxLeafSites, sites, 'a big budget keeps every segment');
   assert.equal(lean.maxLeafSites, sites, 'a smaller one too');
-  assert.ok(rich.needleStations > lean.needleStations, `${rich.needleStations} rings against ${lean.needleStations}`);
-  const { stats } = { stats: tree.rebuild({ ...LOD_PRESETS.remixLite, targetTris: 120000 }) };
-  assert.ok(stats.totalTris <= 120000 * 1.02 && stats.totalTris > 120000 * 0.8, `${stats.totalTris} triangles for 120k`);
-  // segments tile the shoots: their lengths add up to at least the shoot length outside the bare limb bases
-  // (short shoots get one whole segment, so a little more)
+  assert.ok(rich.needleSpacing < lean.needleSpacing, `rings every ${rich.needleSpacing.toFixed(3)} m against ${lean.needleSpacing.toFixed(3)} m`);
+  // Sites tile the shoots: their lengths add up to the shoot length outside the bare limb bases, plus the
+  // leader's top shoot (no whole segment on a short shoot).
   let shootLength = 0;
   for (const ch of tree.skeleton.chains) {
-    if (ch.isRoot || ch.isSnag || ch.isTrunk) continue;
+    if (ch.isRoot || ch.isSnag || ch.isTrunk || ch.order === 0) continue;
     shootLength += ch.length * (ch.order <= 1 ? 0.65 : 1);
   }
-  const covered = tree.skeleton.leafSites.reduce((sum, s) => sum + s.size, 0);
-  assert.ok(covered > shootLength * 0.95 && covered < shootLength * 1.6, `${covered.toFixed(1)} m of ${shootLength.toFixed(1)} m`);
+  const covered = tree.skeleton.leafSites.reduce((sum, s) => sum + s.length, 0);
+  assert.ok(covered > shootLength * 0.95 && covered <= shootLength * 1.1, `${covered.toFixed(1)} m of ${shootLength.toFixed(1)} m`);
+  for (const s of tree.skeleton.leafSites) assert.ok(s.length <= s.size * 1.5 + 1e-9, `site ${s.index}: ${s.length} m`);
   const sizes = new Set(tree.skeleton.leafSites.map(site => site.size));
   assert.equal(sizes.size, 1, 'every segment (so every needle) has the same length');
+  tree.dispose();
+});
+
+test('conifer budgets: the triangles follow the budget smoothly, the LODs stay inside theirs', () => {
+  const tree = new TreeSongTree('norway_spruce');
+  tree.grow();
+  const cap = minNeedleSpacing(tree.params);
+  let capped = 0;
+  for (let budget = 20000; budget <= 250000; budget += 10000) {
+    const { wood, foliage, stats } = tree.buildGeometries({ targetTris: budget, leafTier: 'hero' });
+    assert.ok(stats.totalTris <= budget, `${budget}: ${stats.totalTris}`);
+    if (stats.detail.needleSpacing <= cap * (1 + 1e-9)) capped++;
+    else assert.ok(stats.totalTris >= budget * 0.92, `${budget}: only ${stats.totalTris} used`);
+    wood.dispose();
+    foliage.dispose();
+  }
+  assert.ok(capped < 15, `the density cap stops ${capped} of the budgets`);
+  for (const key of [...REALTIME_LOD_KEYS, 'remixLite', 'remix']) {
+    const { wood, foliage, stats } = tree.buildGeometries(LOD_PRESETS[key]);
+    assert.ok(stats.totalTris <= LOD_PRESETS[key].targetTris, `${key}: ${stats.totalTris}`);
+    wood.dispose();
+    foliage.dispose();
+  }
+  tree.dispose();
+});
+
+test('conifer density sets how closely the needles sit, never their length', () => {
+  const needleLengths = (density) => {
+    const tree = new TreeSongTree('norway_spruce', { foliage: { density } });
+    const detail = tree.fitBudget(LOD_PRESETS.remix.targetTris, LOD_PRESETS.remix);
+    const { wood, foliage } = tree.buildGeometries(detail);
+    const sizes = new Set(tree.skeleton.leafSites.map(s => s.size));
+    // the longest edge of each needle triangle: per site of the layout its first rings * 5 triangles are
+    // needles (the core follows); the tapered last segments of the shoots are left out
+    const layout = coniferNeedleLayout(tree.params, tree.skeleton.leafSites, detail, detail.leafTier);
+    const pos = foliage.attributes.position.array;
+    const idx = foliage.index.array;
+    const lens = [];
+    const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
+    let i0 = 0;
+    layout.sites.forEach((site, k) => {
+      const rings = layout.rings[k];
+      if (!site.terminal) {
+        for (let t = 0; t < rings * 5; t++) {
+          const i = i0 + t * 3;
+          a.fromArray(pos, idx[i] * 3); b.fromArray(pos, idx[i + 1] * 3); c.fromArray(pos, idx[i + 2] * 3);
+          lens.push(Math.max(a.distanceTo(b), b.distanceTo(c), c.distanceTo(a)));
+        }
+      }
+      i0 += needleTrisPerSegment(rings) * 3;
+    });
+    assert.equal(i0, idx.length);
+    lens.sort((x, y) => x - y);
+    const out = { sizes, median: lens[Math.floor(lens.length * 0.9)], spacing: detail.needleSpacing, tris: foliage.index.count / 3 };
+    wood.dispose(); foliage.dispose(); tree.dispose();
+    return out;
+  };
+  const thin = needleLengths(0.5);
+  const thick = needleLengths(2.5);
+  assert.deepEqual([...thin.sizes], [...thick.sizes], 'the same segment size');
+  assert.ok(Math.abs(thin.median / thick.median - 1) < 0.03, `needles ${thin.median.toFixed(3)} m vs ${thick.median.toFixed(3)} m`);
+  assert.ok(thick.spacing < thin.spacing, `rings every ${thick.spacing.toFixed(3)} m at 2.5, ${thin.spacing.toFixed(3)} m at 0.5`);
+  assert.ok(thick.tris > thin.tris * 1.5, `${thick.tris} needle triangles at 2.5, ${thin.tris} at 0.5`);
+});
+
+test('the leader carries needles to the top', () => {
+  const tree = new TreeSongTree('norway_spruce');
+  tree.grow();
+  const { chains, leafSites } = tree.skeleton;
+  let top = null;
+  for (const c of chains) for (const s of c.sections) if (!c.isRoot && (!top || s.pos.y > top.y)) top = s.pos;
+  const segment = tree.params.foliage.leafSize;
+  const near = Math.min(...leafSites.map(s => s.origin.distanceTo(top)));
+  assert.ok(near <= segment, `nearest needle site ${near.toFixed(2)} m from the top (${top.y.toFixed(2)} m)`);
+  const { foliage } = tree.buildGeometries(LOD_PRESETS.lod0);
+  let high = 0;
+  const pos = foliage.attributes.position.array;
+  for (let i = 1; i < pos.length; i += 3) high = Math.max(high, pos[i]);
+  assert.ok(high > top.y - 0.1, `needles reach ${high.toFixed(2)} m of ${top.y.toFixed(2)} m`);
+  foliage.dispose();
   tree.dispose();
 });
 

@@ -333,56 +333,119 @@ function makeGinkgoTemplate(tier, baseHex, variant, damagePattern) {
   return finalizeTemplate(positions, colors, uvs, indices);
 }
 
-// Conifer shoots: every leaf site is one segment of a shoot (two needle lengths long) clothed in single
-// needle triangles, five ranks round its top and sides (Norway spruce shoots are bare underneath), plus a
-// thin three-sided core, the dense needle bases round the twig. Fine strips that read as a soft mass from
-// afar and as needles up close; no cards, nothing cut out.
-/** Needle stations (rings of NEEDLE_RANKS needles) per segment at each tier, unless the budget sets them. */
+// Conifer shoots: every leaf site is one segment of a shoot (up to about two needle lengths long) clothed in
+// single needle triangles, five ranks round its top and sides (Norway spruce shoots are bare underneath),
+// plus a thin three-sided core, the dense needle bases round the twig. Fine strips that read as a soft mass
+// from afar and as needles up close; no cards, nothing cut out.
+/** Needle stations (rings of NEEDLE_RANKS needles) per full segment at each tier, when no budget sets them. */
 export const NEEDLE_STATIONS = Object.freeze({ ultra: 12, high: 8, hero: 4, mid: 2, far: 1 });
-export const MAX_NEEDLE_STATIONS = 16;
+/** The most rings one leaf site carries (a site is at most 1.5 segments long, at density 2.5 about 44 rings). */
+export const MAX_NEEDLE_STATIONS = 48;
+/** The closest needle rings sit at density 1, in needle lengths along the shoot. */
+export const NEEDLE_MIN_SPACING = 0.17;
 // Roll round the shoot from its left side over the top to its right side (0 left, pi / 2 up, pi right).
 const NEEDLE_RANKS = [0, 0.85, 1.6, 2.3, Math.PI];
-/** Needle length in segment units: a segment is two needle lengths. */
+/** Needle length in segment units: a full segment is two needle lengths. */
 export const NEEDLE_LENGTH = 0.5;
 const NEEDLE_WIDTH = 0.17 * NEEDLE_LENGTH;
-// With one or two rings a segment (the light presets, seen from afar) the needles are wider, to keep the
-// crown closed.
+// With fewer than about 2.5 rings a full segment (the light presets, seen from afar) the needles are wider,
+// to keep the crown closed.
 const NEEDLE_WIDTH_SPARSE = 0.24 * NEEDLE_LENGTH;
 const NEEDLE_CORE = 0.16 * NEEDLE_LENGTH;
 const CORE_SIDES = 3;
+const SPARSE_RINGS = 2.5;
 
-// Sparse segments (one or two rings, the light presets seen from afar) leave out the core: its triangles
-// go to more needles instead.
+// Sparse segments (one or two rings) leave out the core: its triangles go to more needles instead.
 const coreSides = stations => (stations <= 2 ? 0 : CORE_SIDES);
 
 /** Triangles of one conifer shoot segment with `stations` needle rings. */
 export function needleTrisPerSegment(stations) {
-  return stations * NEEDLE_RANKS.length + coreSides(stations) * 2;
+  return stations <= 0 ? 0 : stations * NEEDLE_RANKS.length + coreSides(stations) * 2;
+}
+
+/** A conifer's needle length in metres (half a shoot segment, `foliage.leafSize`). Density never changes it. */
+export function coniferNeedleLength(params) {
+  return params.foliage.leafSize * NEEDLE_LENGTH;
+}
+
+/** The conifer leaf density multiplier, 0.5 to 2.5: how closely the needle rings sit, not how long they are. */
+export function coniferDensity(params) {
+  const d = params.foliage.density;
+  return Number.isFinite(d) ? THREE.MathUtils.clamp(d, 0.5, 2.5) : 1;
+}
+
+/** The closest needle-ring spacing (metres along a shoot) at this density. */
+export function minNeedleSpacing(params) {
+  return (NEEDLE_MIN_SPACING * coniferNeedleLength(params)) / coniferDensity(params);
+}
+
+/** Needle-ring spacing (metres) when no triangle budget sets it: the tier's rings per full segment. */
+export function defaultNeedleSpacing(params, tier) {
+  return params.foliage.leafSize / ((NEEDLE_STATIONS[tier] ?? NEEDLE_STATIONS.hero) * coniferDensity(params));
+}
+
+/** The light tiers leave out the stubby third-order shoots: their rings go to the main shoots. */
+const LIGHT_NEEDLE_TIERS = new Set(['mid', 'far']);
+
+/**
+ * Needle rings of each conifer leaf site for a ring spacing (metres along the shoot): proportional to the
+ * site's length, with a fixed per-site dither so the total follows the spacing smoothly (a short shoot gets
+ * a ring now and then, not one each). A site with no ring is left out. Returns an Int32Array per site.
+ */
+export function needleRingsPerSite(sites, spacing, tier = 'hero') {
+  const rings = new Int32Array(sites.length);
+  const light = LIGHT_NEEDLE_TIERS.has(tier);
+  for (let i = 0; i < sites.length; i++) {
+    const s = sites[i];
+    if (light && s.order >= 3) continue;
+    let h = Math.imul(s.index + 0x3c1, 0x9e3779b1);
+    h = Math.imul(h ^ (h >>> 15), 0x85ebca6b);
+    const dither = ((h ^ (h >>> 13)) >>> 0) / 4294967296;
+    rings[i] = Math.min(MAX_NEEDLE_STATIONS, Math.floor((s.length ?? s.size) / spacing + dither));
+  }
+  return rings;
+}
+
+/** Whether needles at this ring spacing are the wide ones of the light presets. */
+export function needlesAreSparse(params, spacing) {
+  return params.foliage.leafSize / spacing < SPARSE_RINGS;
 }
 
 /**
  * One shoot segment along +y (0 to 1), its top toward +z. UVs address a needle palette (see
  * scripts/make_conifer_maps.py): u picks a colour column, v the tone, darker at the needle root than at
  * its tip; buildFoliageGeometry shifts v per segment (outer and younger shoots lighter).
+ * `rootY` holds, per vertex, the height of its needle's root (of the core: its own height): the builder
+ * stretches that along the site's real length and scales the rest by the needle size, so a short site keeps
+ * full-length needles. Each needle has its own root height, in a spiral round the shoot, so a ring never
+ * starts from one point.
  */
-function makeNeedleTemplate(stations, variant, damagePattern) {
+function makeNeedleTemplate(stations, variant, damagePattern, sparse = stations <= 2) {
   const rng = new RNG(0x51ee + stations * 977 + Math.round((variant + 1) * 8) * 131 + (damagePattern + 1) * 7919);
-  const positions = [], normals = [], colors = [], uvs = [], indices = [];
+  const positions = [], normals = [], colors = [], uvs = [], indices = [], rootY = [];
   // A worn segment has a few dry needles hanging down (their colour comes from the atlas tile).
   const dry = damagePattern >= 0 ? 0.25 + 0.05 * (damagePattern % 4) : 0;
   const v3 = (x, y, z) => new THREE.Vector3(x, y, z);
-  const vert = (p, n, u, v) => {
+  const vert = (p, n, u, v, ry) => {
     positions.push(p.x, p.y, p.z);
     normals.push(n.x, n.y, n.z);
     colors.push(1, 1, 1);
     uvs.push(u, Math.min(0.98, Math.max(0.02, v)));
+    rootY.push(ry);
     return positions.length / 3 - 1;
   };
   const e1 = new THREE.Vector3();
   const e2 = new THREE.Vector3();
+  const nr = NEEDLE_RANKS.length;
+  const width = sparse ? NEEDLE_WIDTH_SPARSE : NEEDLE_WIDTH;
+  const shift = rng.int(0, nr - 1);
   for (let i = 0; i < stations; i++) {
-    const y = (i + rng.range(0.25, 0.75)) / stations;
-    for (const rank of NEEDLE_RANKS) {
+    for (let r = 0; r < nr; r++) {
+      const rank = NEEDLE_RANKS[r];
+      // Its own place along the station: the ranks step up the shoot in a spiral (each ring starting at
+      // another rank), with a little jitter.
+      const slot = ((r * 2 + i * 3 + shift) % nr + 0.5) / nr;
+      const y = THREE.MathUtils.clamp((i + slot + rng.range(-0.3, 0.3) / nr) / stations, 0.005, 0.995);
       const roll = rank + rng.gaussian() * 0.22;
       const radial = v3(-Math.cos(roll), 0, Math.sin(roll));
       const fwd = rng.range(0.85, 1.2);
@@ -391,7 +454,6 @@ function makeNeedleTemplate(stations, variant, damagePattern) {
       dir.normalize();
       const len = NEEDLE_LENGTH * rng.range(0.8, 1.1);
       const root = v3(0, y, 0).addScaledVector(radial, NEEDLE_CORE * 0.7);
-      const width = stations <= 2 ? NEEDLE_WIDTH_SPARSE : NEEDLE_WIDTH;
       const side = new THREE.Vector3().crossVectors(dir, radial).normalize().multiplyScalar(width * 0.5);
       const p0 = root.clone().sub(side);
       const p1 = root.clone().add(side);
@@ -400,9 +462,9 @@ function makeNeedleTemplate(stations, variant, damagePattern) {
       const n = radial.clone().multiplyScalar(0.8).add(v3(0, 0, 0.35)).normalize();
       const u = rng.range(0.04, 0.96);
       const tone = 0.34 + 0.1 * y + rng.gaussian() * 0.04;
-      const a = vert(p0, n, u, tone - 0.06);
-      const b = vert(p1, n, u, tone - 0.06);
-      const c = vert(tip, n, u, tone + 0.1);
+      const a = vert(p0, n, u, tone - 0.06, y);
+      const b = vert(p1, n, u, tone - 0.06, y);
+      const c = vert(tip, n, u, tone + 0.1, y);
       // Wind the front face toward the normal.
       e1.subVectors(p1, p0).cross(e2.subVectors(tip, p0));
       if (e1.dot(n) >= 0) indices.push(a, b, c);
@@ -417,8 +479,8 @@ function makeNeedleTemplate(stations, variant, damagePattern) {
     const ang = Math.PI / 2 + (k * 2 * Math.PI) / CORE_SIDES;
     const n = v3(Math.cos(ang), 0, Math.sin(ang));
     ring.push([
-      vert(v3(n.x * NEEDLE_CORE, 0, n.z * NEEDLE_CORE), n, u, 0.22),
-      vert(v3(n.x * NEEDLE_CORE * 0.8, 1, n.z * NEEDLE_CORE * 0.8), n, u, 0.26),
+      vert(v3(n.x * NEEDLE_CORE, 0, n.z * NEEDLE_CORE), n, u, 0.22, 0),
+      vert(v3(n.x * NEEDLE_CORE * 0.8, 1, n.z * NEEDLE_CORE * 0.8), n, u, 0.26, 1),
     ]);
   }
   for (let k = 0; k < sides; k++) {
@@ -439,6 +501,7 @@ function makeNeedleTemplate(stations, variant, damagePattern) {
     colors: Float32Array.from(colors),
     uvs: Float32Array.from(uvs),
     indices: Uint16Array.from(indices),
+    rootY: Float32Array.from(rootY),
     needleCount: stations * NEEDLE_RANKS.length,
   };
 }
@@ -457,10 +520,10 @@ function finalizeTemplate(positions, colors, uvs, indices) {
   };
 }
 
-function buildTemplate(shape, tier, baseHex, variant, damagePattern, creaseOpt = false, stations = undefined) {
+function buildTemplate(shape, tier, baseHex, variant, damagePattern, creaseOpt = false, stations = undefined, sparse = undefined) {
   const { creasable, highPoly } = leafTierInfo(tier);
   // Conifer shoots are needles at every tier, high-poly included; the tier only sets how many.
-  if (CONIFER_SHAPES.has(shape)) return makeNeedleTemplate(stations ?? NEEDLE_STATIONS[tier], variant, damagePattern);
+  if (CONIFER_SHAPES.has(shape)) return makeNeedleTemplate(stations ?? NEEDLE_STATIONS[tier], variant, damagePattern, sparse);
   if (highPoly) {
     const { positions, colors, uvs, indices, bladeIndexCount } = buildHighPolyLeaf(shape, tier, baseHex, variant, damagePattern);
     return { ...finalizeTemplate(positions, colors, uvs, indices), bladeIndexCount };
@@ -658,18 +721,21 @@ const templateCache = new Map();
 
 /**
  * The five pose variants of a leaf template. `stations` (conifer shapes only): needle rings per shoot
- * segment, 1 to MAX_NEEDLE_STATIONS; by default the tier's NEEDLE_STATIONS.
+ * segment, 1 to MAX_NEEDLE_STATIONS; by default the tier's NEEDLE_STATIONS. `sparse` (conifer shapes only):
+ * the wider needles of the light presets; by default with two rings or fewer.
  */
-export function getLeafTemplates(shape, tier, baseHex, damagePattern = -1, crease = false, stations = undefined) {
+export function getLeafTemplates(shape, tier, baseHex, damagePattern = -1, crease = false, stations = undefined, sparse = undefined) {
   const { creasable, highPoly } = leafTierInfo(tier);
-  const needles = CONIFER_SHAPES.has(shape)
+  const conifer = CONIFER_SHAPES.has(shape);
+  const needles = conifer
     ? Math.max(1, Math.min(MAX_NEEDLE_STATIONS, Math.round(stations ?? NEEDLE_STATIONS[tier])))
     : undefined;
+  const wide = conifer ? (sparse ?? needles <= 2) : undefined;
   // Of the high-poly templates only the blossom uses the base color.
   const colorKey = highPoly && shape !== LeafShape.CherryBlossom ? '' : baseHex;
-  const key = `${shape}/${tier}/${colorKey}/${damagePattern}/${crease && creasable ? 'c' : ''}/${needles ?? ''}`;
+  const key = `${shape}/${tier}/${colorKey}/${damagePattern}/${crease && creasable ? 'c' : ''}/${needles ?? ''}${wide ? 'w' : ''}`;
   if (!templateCache.has(key)) {
-    templateCache.set(key, [-1, -0.5, 0, 0.5, 1].map(v => buildTemplate(shape, tier, baseHex, v, damagePattern, crease, needles)));
+    templateCache.set(key, [-1, -0.5, 0, 0.5, 1].map(v => buildTemplate(shape, tier, baseHex, v, damagePattern, crease, needles, wide)));
   }
   return templateCache.get(key);
 }
@@ -822,6 +888,26 @@ export function isInnerVolumeSite(site, tier) {
 }
 
 /**
+ * The needle layout of a conifer's leaf sites: the ring spacing (metres along the shoots) comes from
+ * `detail.needleSpacing` (set by the budget fit) or else from the tier and density; every site gets rings
+ * in proportion to its length (needleRingsPerSite) and sites without any are left out.
+ */
+export function coniferNeedleLayout(params, sites, detail = {}, tier = detail.leafTier ?? 'hero') {
+  const spacing = detail.needleSpacing ?? defaultNeedleSpacing(params, tier);
+  const all = needleRingsPerSite(sites, spacing, tier);
+  const kept = [];
+  const rings = [];
+  let tris = 0;
+  for (let i = 0; i < sites.length; i++) {
+    if (all[i] <= 0) continue;
+    kept.push(sites[i]);
+    rings.push(all[i]);
+    tris += needleTrisPerSegment(all[i]);
+  }
+  return { sites: kept, rings: Int32Array.from(rings), spacing, sparse: needlesAreSparse(params, spacing), tris };
+}
+
+/**
  * Build opaque 3D foliage BufferGeometry (or GPU-instanced group) for a TreeSong tree skeleton.
  */
 export function buildFoliageGeometry(skeleton, detail = {}) {
@@ -837,26 +923,43 @@ export function buildFoliageGeometry(skeleton, detail = {}) {
   const innerTier = conifer ? tier : leafTierInfo(tier).inner;
   const { creasable } = leafTierInfo(tier);
   const crease = Boolean(detail.midribCrease ?? f.midribCrease) && creasable;
-  const stations = conifer ? detail.needleStations : undefined;
 
-  const selected = maxSites < leafSites.length
+  let selected = maxSites < leafSites.length
     ? selectLeafSites(leafSites, maxSites, keepGroups)
     : leafSites;
+  // Conifers: every site carries needle rings in proportion to its length at the budget's ring spacing
+  // (coniferNeedleLayout); sites without a ring are left out.
+  let siteRings = null;
+  let sparseNeedles = false;
+  if (conifer) {
+    const layout = coniferNeedleLayout(params, selected, detail, tier);
+    selected = layout.sites;
+    siteRings = layout.rings;
+    sparseNeedles = layout.sparse;
+  }
 
-  const outerOriginals = getLeafTemplates(f.shape, tier, f.baseHex, -1, crease, stations);
+  const outerOriginals = getLeafTemplates(f.shape, tier, f.baseHex, -1, crease);
   const innerOriginals = innerTier !== tier ? getLeafTemplates(f.shape, innerTier, f.baseHex, -1) : outerOriginals;
   const outerVerts = outerOriginals[0].positions.length / 3;
   const outerIdx = outerOriginals[0].indices.length;
   const innerVerts = innerOriginals[0].positions.length / 3;
   const innerIdx = innerOriginals[0].indices.length;
   const count = leafScale > 0 ? selected.length : 0;
+  const needleTemplates = (k, damagePattern = -1) =>
+    getLeafTemplates(f.shape, tier, f.baseHex, damagePattern, false, siteRings[k], sparseNeedles);
 
   // Exact mixed-tier allocation. Worn templates have the same size as whole ones.
   let totalVerts = 0;
   let totalIdx = 0;
   const siteIsInner = new Uint8Array(count);
   for (let k = 0; k < count; k++) {
-    const inner = !conifer && isInnerVolumeSite(selected[k], tier);
+    if (conifer) {
+      const tpl = needleTemplates(k)[0];
+      totalVerts += tpl.positions.length / 3;
+      totalIdx += tpl.indices.length;
+      continue;
+    }
+    const inner = isInnerVolumeSite(selected[k], tier);
     siteIsInner[k] = inner ? 1 : 0;
     totalVerts += inner ? innerVerts : outerVerts;
     totalIdx += inner ? innerIdx : outerIdx;
@@ -895,7 +998,7 @@ export function buildFoliageGeometry(skeleton, detail = {}) {
     const site = selected[k];
     const id = site.index;
     const isInner = siteIsInner[k] === 1;
-    const originals = isInner ? innerOriginals : outerOriginals;
+    const originals = conifer ? needleTemplates(k) : isInner ? innerOriginals : outerOriginals;
     const siteTier = isInner ? innerTier : tier;
     const wornCache = isInner ? wornInnerCache : wornOuterCache;
     const phase = (id * 0.61803398875 + site.size) % 1;
@@ -945,8 +1048,12 @@ export function buildFoliageGeometry(skeleton, detail = {}) {
       h ^= h >>> 13;
       if ((h & 0xffff) < damage * 65536) {
         const pat = h >>> 28;
-        if (!wornCache.has(pat)) wornCache.set(pat, getLeafTemplates(f.shape, siteTier, f.baseHex, pat, crease && !isInner, stations));
-        tpl = wornCache.get(pat)[pose];
+        if (conifer) {
+          tpl = needleTemplates(k, pat)[pose];
+        } else {
+          if (!wornCache.has(pat)) wornCache.set(pat, getLeafTemplates(f.shape, siteTier, f.baseHex, pat, crease && !isInner));
+          tpl = wornCache.get(pat)[pose];
+        }
         worn = true;
       }
     }
@@ -999,6 +1106,8 @@ export function buildFoliageGeometry(skeleton, detail = {}) {
     const vCount = tpl.positions.length / 3;
     const iCount = tpl.indices.length;
     const taper = conifer && site.terminal;
+    const rootY = tpl.rootY;
+    const axial = site.length ?? site.size;
     for (let j = 0; j < vCount; j++) {
       const s3 = j * 3;
       const d3 = (vStart + j) * 3;
@@ -1010,7 +1119,16 @@ export function buildFoliageGeometry(skeleton, detail = {}) {
         pt.x *= k;
         pt.z *= k;
       }
-      pt.applyQuaternion(site.quat).multiplyScalar(size).add(site.origin);
+      if (rootY) {
+        // Needle roots spread along the site's real length; the needles themselves keep the needle size.
+        const ry = rootY[j];
+        pt.set(pt.x * size, (pt.y - ry) * size + ry * axial, pt.z * size);
+        flex[vStart + j] = pt.y;
+        pt.applyQuaternion(site.quat).add(site.origin);
+      } else {
+        pt.applyQuaternion(site.quat).multiplyScalar(size).add(site.origin);
+        flex[vStart + j] = tpl.positions[s3 + 1] * size;
+      }
       verts[d3] = pt.x; verts[d3 + 1] = pt.y; verts[d3 + 2] = pt.z;
       localNorm.fromArray(tpl.normals, s3).applyQuaternion(site.quat);
       localNormals[d3] = localNorm.x; localNormals[d3 + 1] = localNorm.y; localNormals[d3 + 2] = localNorm.z;
@@ -1022,7 +1140,6 @@ export function buildFoliageGeometry(skeleton, detail = {}) {
       colors[d3] = tpl.colors[s3] * r;
       colors[d3 + 1] = tpl.colors[s3 + 1] * g;
       colors[d3 + 2] = tpl.colors[s3 + 2] * b;
-      flex[vStart + j] = tpl.positions[s3 + 1] * size;
     }
     uvs.set(tpl.uvs, vStart * 2);
     if (site.needleTone !== undefined) {

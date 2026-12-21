@@ -17,6 +17,10 @@ import { curlNoise3D } from './rng.js';
 const UP = new THREE.Vector3(0, 1, 0);
 const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5));
 const DEG = Math.PI / 180;
+/** Side shoots grow third-order pairs only when longer than this many needle lengths. */
+const THIRD_ORDER_MIN_NEEDLES = 4.5;
+/** The needled leader shoot over the top, in whorl spacings. */
+const LEADER_SHOOT = 1.9;
 
 /** Whether these tree parameters describe a conifer (whorled frame and needled shoots). */
 export function isConifer(params) {
@@ -207,9 +211,12 @@ function growLimb({ params, rng, addNode, host, az, t, profile, k, ground, step,
         sNode = addNode(sNode, p, d, 2);
         shoot.push(sNode);
       }
-      // Third-order pairs along the longer side shoots, shorter toward the shoot's tip: the fine
-      // herringbone that fills a spruce's sprays (`thirdPairs` of them at most, by the shoot's length).
-      const pairs = Math.min(g.thirdPairs ?? 1, Math.floor(ls / (step * 1.1)));
+      // Third-order pairs along the long side shoots only (over about 4.5 needle lengths), shorter toward
+      // the shoot's tip: the fine herringbone that fills a spruce's sprays (`thirdPairs` of them at most, by
+      // the shoot's length). Shorter shoots get none: stubs would only make tufts of needles.
+      const pairs = ls > needle * THIRD_ORDER_MIN_NEEDLES
+        ? Math.min(g.thirdPairs ?? 1, Math.floor(ls / (step * 1.1)))
+        : 0;
       for (let q = 0; q < pairs && shoot.length >= 2; q++) {
         const fq = pairs === 1 ? 0.5 : 0.3 + (0.48 * q) / (pairs - 1);
         const host3 = shoot[Math.min(shoot.length - 2, Math.max(0, Math.round(fq * shoot.length) - 1))];
@@ -230,32 +237,48 @@ function growLimb({ params, rng, addNode, host, az, t, profile, k, ground, step,
 
 /**
  * Needle leaf sites: every shoot is cut into segments about `foliage.leafSize` long (two needle lengths),
- * each one a site whose template (foliage.js, makeNeedleTemplate) clothes it in needles. Every site is
- * `leafSize` long, so all needles have the same length: a shoot shorter than that gets one site that
- * reaches a little past its tip, a longer one sites spread evenly along it. The segment's top
- * faces up, so the shoots are bare underneath like a Norway spruce's. Limbs carry needles on their outer
- * part only; their side shoots cover the rest. `site.needleTone` shifts the needle palette: outer shoots
- * and the young growth toward a shoot's tip are lighter, the inner crown darker.
+ * each one a site whose template (foliage.js, makeNeedleTemplate) clothes it in needles. A site's `size` is
+ * that nominal segment, the same everywhere, so every needle has the same length whatever the density; its
+ * `length` is its real stretch of shoot, so the sites tile each shoot exactly (a short shoot gets one short
+ * site, not a whole segment) and its needle rings, set by the budget, are in proportion to it. The segment's
+ * top faces up, so the shoots are bare underneath like a Norway spruce's. Limbs carry needles on their outer
+ * part only; their side shoots cover the rest. The leader carries a needled shoot over the top. `site.order`
+ * is the shoot's branch order (the leader's top shoot counts as 1). `site.needleTone` shifts the needle
+ * palette: outer shoots and the young growth toward a shoot's tip are lighter, the inner crown darker.
  * `makeLeafQuat(axis, roll)` is growth.js' leaf frame.
  */
 export function coniferLeafSites({ params, chains, crown, rng, makeLeafQuat }) {
   const f = params.foliage;
   const H = params.height;
-  const density = Number.isFinite(f.density) ? THREE.MathUtils.clamp(f.density, 0.5, 2.5) : 1;
-  const segment = f.leafSize / density;
+  // Density sets how closely the needle rings sit (foliage.js), never the segment or the needle length.
+  const segment = f.leafSize;
   const { crownBase, crownHeight, profile } = crown;
   const sites = [];
+  // The leader: its top stretch is a needled shoot. The chain that reaches highest (the pipe model may end
+  // the trunk chain below the top and carry the leader on as an order-0 branch).
+  let leader = null;
+  for (const c of chains) {
+    if (c.isRoot || c.isSnag || c.order > 0 || c.sections.length < 2) continue;
+    if (!leader || c.sections.at(-1).pos.y > leader.sections.at(-1).pos.y) leader = c;
+  }
+  const leaderShoot = LEADER_SHOOT * H * (params.growth.whorlSpacing ?? 0.035);
 
   for (const chain of chains) {
-    if (chain.isRoot || chain.isSnag || chain.isTrunk) continue;
+    if (chain.isRoot || chain.isSnag) continue;
+    if (chain.isTrunk && chain !== leader) continue;
     const secs = chain.sections;
     if (secs.length < 2 || chain.length < 1e-3) continue;
     const tone = rng.next();
-    const start = chain.order <= 1 ? 0.35 : 0;
+    const isLeader = chain === leader;
+    const order = isLeader ? 1 : chain.order;
+    const start = isLeader
+      ? Math.max(0, 1 - leaderShoot / chain.length)
+      : chain.order <= 1 ? 0.35 : 0;
     const len = chain.length * (1 - start);
-    const n = Math.max(1, Math.round(len / segment));
+    // (The leader's sites are never longer than a segment, so the last one starts within a segment of the top.)
+    const n = Math.max(1, isLeader ? Math.ceil(len / segment) : Math.round(len / segment));
     const segLen = len / n;
-    // The axis runs along the shoot for a segment's length (or to its tip, when it is shorter).
+    // The axis runs along the shoot for the site's length.
     let si = 0;
     for (let s = 0; s < n; s++) {
       const dist = chain.length * start + s * segLen;
@@ -264,7 +287,7 @@ export function coniferLeafSites({ params, chains, crown, rng, makeLeafQuat }) {
       const fr = THREE.MathUtils.clamp((dist - a.distance) / Math.max(1e-6, b.distance - a.distance), 0, 1);
       const origin = a.pos.clone().lerp(b.pos, fr);
       // The segment's own direction, start to end (a chord follows the shoot's droop).
-      const endDist = Math.min(chain.length, dist + Math.max(segLen, Math.min(segment, chain.length - dist)));
+      const endDist = Math.min(chain.length, dist + segLen);
       let sj = si;
       while (sj < secs.length - 2 && secs[sj + 1].distance < endDist) sj++;
       const c = secs[sj], d = secs[sj + 1];
@@ -274,7 +297,7 @@ export function coniferLeafSites({ params, chains, crown, rng, makeLeafQuat }) {
       axis.normalize();
       const r = Math.hypot(origin.x, origin.z);
       const R = Math.max(0.05, profile(origin.y));
-      const radial = THREE.MathUtils.clamp(r / R, 0, 1);
+      const radial = isLeader ? 1 : THREE.MathUtils.clamp(r / R, 0, 1);
       const heightFrac = THREE.MathUtils.clamp((origin.y - crownBase) / Math.max(1, crownHeight), 0, 1);
       const lin = (s + 0.5) / n;
       const depth = 1 - radial;
@@ -283,6 +306,8 @@ export function coniferLeafSites({ params, chains, crown, rng, makeLeafQuat }) {
         origin,
         quat: makeLeafQuat(axis, rng.signed() * 0.2),
         size: segment,
+        length: segLen,
+        order,
         canopyDepth: THREE.MathUtils.clamp(depth * 0.85 + (1 - heightFrac) * 0.1, 0, 1),
         heightFrac,
         isInnerCrown: depth > 0.6,
@@ -291,7 +316,7 @@ export function coniferLeafSites({ params, chains, crown, rng, makeLeafQuat }) {
         chainId: chain.id,
         pairGroup: -1,
         // Palette shift: outer shoots lighter, limbs a little darker, the young tip growth lightest.
-        needleTone: 0.2 * radial - 0.06 * (chain.order <= 1 ? 1 : 0) + 0.3 * lin ** 1.5 - 0.16 + (tone - 0.5) * 0.06,
+        needleTone: 0.2 * radial - 0.06 * (order <= 1 ? 1 : 0) + 0.3 * lin ** 1.5 - 0.16 + (tone - 0.5) * 0.06,
       });
     }
   }

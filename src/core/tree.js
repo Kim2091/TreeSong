@@ -9,7 +9,7 @@ import { generateTreeSkeleton } from './growth.js';
 import { buildWoodGeometry } from './wood-mesh.js';
 import {
   buildFoliageGeometry, innerLeafTier, isInnerVolumeSite, selectLeafSites, trisPerSite, hasMidrib, CANOPY_NORMAL_BLEND,
-  MAX_NEEDLE_STATIONS, needleTrisPerSegment,
+  needleRingsPerSite, needleTrisPerSegment, minNeedleSpacing,
 } from './foliage.js';
 import { LeafShape } from './species.js';
 import { WOOD_GROUP } from './exposed-wood.js';
@@ -363,20 +363,53 @@ export class TreeSongTree extends THREE.Group {
     const shape = this.params.foliage.shape;
     const baseHex = this.params.foliage.baseHex;
     const totalSites = this.skeleton.leafSites.length;
-    // Conifers keep every shoot segment and set the needle rings per segment from the budget (as dense as
-    // fits, like a real shoot); only past one ring a segment do they thin the segments.
-    let needleStations;
+    // Conifers keep every shoot and set the spacing of the needle rings along them from the budget (as in a
+    // real shoot, the needles stay the same length): a continuous spacing, each site getting rings in
+    // proportion to its length, so the needles use what the wood leaves (never closer than
+    // minNeedleSpacing, then the tree stays below its budget).
     if (isConifer(this.params)) {
-      const per = Math.max(0, t - woodTris) / Math.max(1, totalSites);
-      needleStations = 1;
-      while (needleStations < MAX_NEEDLE_STATIONS && needleTrisPerSegment(needleStations + 1) <= per) needleStations++;
+      const sites = this.skeleton.leafSites;
+      const remaining = Math.max(0, t - woodTris);
+      const trisAt = (ds) => {
+        let sum = 0;
+        for (const r of needleRingsPerSite(sites, ds, tier)) sum += needleTrisPerSegment(r);
+        return sum;
+      };
+      let ds = minNeedleSpacing(this.params);
+      if (trisAt(ds) > remaining) {
+        // trisAt falls as the spacing grows: the closest spacing that fits.
+        let lo = ds, hi = ds * 2;
+        while (trisAt(hi) > remaining && hi < 1e4) { lo = hi; hi *= 2; }
+        for (let i = 0; i < 40; i++) {
+          const mid = 0.5 * (lo + hi);
+          if (trisAt(mid) > remaining) lo = mid; else hi = mid;
+        }
+        ds = hi;
+      }
+      const segment = this.params.foliage.leafSize;
+      // Past one ring a segment the crown thins out: its needles grow a little to keep it closed.
+      const needleScale = ds > segment ? Math.min(1.5, Math.pow(ds / segment, 0.38)) : 1;
+      return {
+        leafTier: tier,
+        meshTolerance: tol,
+        segmentScale: seg,
+        ringStride: stride,
+        dropTinyTwigs: drop,
+        midribCrease: crease,
+        ...fineWood,
+        maxLeafSites: totalSites,
+        leafScale: needleScale,
+        needleSpacing: ds,
+        targetTris: t,
+        _woodGeom: keepWood ? wood : undefined,
+      };
     }
-    const perSiteOuter = trisPerSite(shape, tier, baseHex, crease, needleStations);
-    const perSiteInner = innerTier !== tier && !needleStations ? trisPerSite(shape, innerTier, baseHex) : perSiteOuter;
+    const perSiteOuter = trisPerSite(shape, tier, baseHex, crease);
+    const perSiteInner = innerTier !== tier ? trisPerSite(shape, innerTier, baseHex) : perSiteOuter;
     const remaining = Math.max(perSiteOuter, t - woodTris);
     let maxLeafSites = Math.min(totalSites, Math.max(1, Math.floor(remaining / perSiteOuter)));
 
-    if (innerTier !== tier && perSiteInner < perSiteOuter && !needleStations) {
+    if (innerTier !== tier && perSiteInner < perSiteOuter) {
       // Exact two-tier outer-shell / inner-volume budget fit!
       const keepGroups = this.params.foliage.phyllotaxis === 'opposite' || this.params.foliage.phyllotaxis === 'cluster';
       for (let pass = 0; pass < 2; pass++) {
@@ -432,8 +465,7 @@ export class TreeSongTree extends THREE.Group {
       midribCrease: crease,
       ...fineWood,
       maxLeafSites,
-      leafScale: needleStations ? Math.min(1.5, leafScale) : leafScale,
-      ...(needleStations ? { needleStations } : {}),
+      leafScale,
       targetTris: t,
       _woodGeom: keepWood ? wood : undefined,
     };
