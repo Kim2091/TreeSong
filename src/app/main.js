@@ -481,7 +481,8 @@ document.getElementById('input-load-json').addEventListener('change', async (e) 
   }
 });
 
-// Repeatable screenshot setup for headless capture, e.g. ?shot=macro&species=sugar_maple&lod=lod1.
+// Repeatable screenshot setup for headless capture, e.g. ?shot=macro&species=sugar_maple&lod=lod1
+// (shot: full, trunk, seams, under, near or macro; see StudioScene.focusPreset).
 const shotParams = new URLSearchParams(location.search);
 const shotCam = shotParams.get('shot');
 if (shotCam) {

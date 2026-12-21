@@ -998,10 +998,19 @@ export function buildFoliageGeometry(skeleton, detail = {}) {
 
     const vCount = tpl.positions.length / 3;
     const iCount = tpl.indices.length;
+    const taper = conifer && site.terminal;
     for (let j = 0; j < vCount; j++) {
       const s3 = j * 3;
       const d3 = (vStart + j) * 3;
-      pt.fromArray(tpl.positions, s3).applyQuaternion(site.quat).multiplyScalar(size).add(site.origin);
+      pt.fromArray(tpl.positions, s3);
+      // A conifer shoot's last segment tapers: its needles shorten toward the tip, so shoots end in a
+      // point instead of a blunt brush (the template stays the same, the needles just lie closer in).
+      if (taper) {
+        const k = 1 - 0.45 * THREE.MathUtils.smoothstep(pt.y, 0.5, 1.05);
+        pt.x *= k;
+        pt.z *= k;
+      }
+      pt.applyQuaternion(site.quat).multiplyScalar(size).add(site.origin);
       verts[d3] = pt.x; verts[d3 + 1] = pt.y; verts[d3 + 2] = pt.z;
       localNorm.fromArray(tpl.normals, s3).applyQuaternion(site.quat);
       localNormals[d3] = localNorm.x; localNormals[d3 + 1] = localNorm.y; localNormals[d3 + 2] = localNorm.z;

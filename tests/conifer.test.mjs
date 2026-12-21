@@ -82,6 +82,52 @@ test('Norway spruce is a conifer: whorled frame, grounded leader, no floating sh
   tree.dispose();
 });
 
+test('spruce tiers: the skirt stays off the ground, side shoots carry third-order pairs, shoot tips taper', () => {
+  const tree = new TreeSongTree('norway_spruce');
+  tree.grow();
+  const H = tree.params.height;
+  const floor = H * tree.params.growth.skirtFloor;
+  const { chains, leafSites } = tree.skeleton;
+  let low = Infinity;
+  const perOrder = [0, 0, 0, 0];
+  for (const c of chains) {
+    if (c.isRoot || c.isSnag || c.isTrunk) continue;
+    perOrder[c.order]++;
+    for (const s of c.sections) low = Math.min(low, s.pos.y);
+  }
+  assert.ok(low >= floor - 1e-3, `lowest shoot ${low.toFixed(2)} m, skirt floor ${floor.toFixed(2)} m`);
+  assert.ok(low < floor + 0.3, `the lowest limbs reach down to the skirt floor (${low.toFixed(2)} m)`);
+  assert.ok(perOrder[3] > perOrder[2], `fine third-order shoots (${perOrder[3]}) outnumber side shoots (${perOrder[2]})`);
+
+  // A shoot's last segment is narrower than the one before it: its needles lie closer in toward the tip.
+  // remixLite keeps every site in order, each with the same number of vertices.
+  const { foliage } = tree.buildGeometries(LOD_PRESETS.remixLite);
+  const pos = foliage.attributes.position.array;
+  const V = pos.length / 3 / leafSites.length;
+  assert.ok(Number.isInteger(V), 'one template per site');
+  const spread = { tip: [], inner: [] };
+  const p = new THREE.Vector3();
+  const axis = new THREE.Vector3();
+  for (const site of leafSites) {
+    axis.set(0, 1, 0).applyQuaternion(site.quat);
+    let sum = 0, n = 0;
+    for (let j = 0; j < V; j++) {
+      p.fromArray(pos, (site.index * V + j) * 3).sub(site.origin);
+      const along = p.dot(axis) / site.size;
+      if (along < 0.75) continue;
+      sum += p.addScaledVector(axis, -p.dot(axis)).length() / site.size;
+      n++;
+    }
+    if (n) (site.terminal ? spread.tip : spread.inner).push(sum / n);
+  }
+  const mean = a => a.reduce((x, y) => x + y, 0) / a.length;
+  assert.ok(spread.tip.length > 100 && spread.inner.length > 100);
+  assert.ok(mean(spread.tip) < mean(spread.inner) * 0.8,
+    `tip segments ${mean(spread.tip).toFixed(3)} vs inner ${mean(spread.inner).toFixed(3)} wide at their far end`);
+  foliage.dispose();
+  tree.dispose();
+});
+
 test('a conifer crown follows crown.profile, skirt included', () => {
   const profile = [[0, 0.3], [0.15, 0.32], [0.5, 0.18], [0.8, 0.07], [1, 0]];
   const tree = new TreeSongTree('norway_spruce', { crown: { profile } });

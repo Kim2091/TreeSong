@@ -100,7 +100,9 @@ export function growWhorledFrame({ params, rng, addNode, crown }) {
 
   const spacing = H * (g.whorlSpacing ?? 0.035);
   const [nMin, nMax] = g.limbsPerWhorl ?? [5, 7];
-  const ground = H * 0.006;
+  const [kMin, kMax] = g.limbReach ?? [0.88, 1.12];
+  // The skirt: the lowest limbs sag toward the ground but stay this far above it.
+  const ground = H * (g.skirtFloor ?? 0.006);
   let y = crownBase;
   let whorl = 0;
   while (y < H - spacing * 0.9) {
@@ -111,14 +113,15 @@ export function growWhorledFrame({ params, rng, addNode, crown }) {
       // A few missing limbs make the irregular gaps of a real crown.
       if (rng.next() < (g.limbGap ?? 0.1)) continue;
       const az = whorl * GOLDEN_ANGLE + (2 * Math.PI * b) / n + rng.signed() * 0.3;
-      growLimb({ params, rng, addNode, host, az, t, profile, k: rng.range(0.88, 1.12), ground, step });
+      growLimb({ params, rng, addNode, host, az, t, profile, k: rng.range(kMin, kMax), ground, step });
     }
-    // An occasional small limb between the whorls fills the gaps on the leader.
+    // An occasional small limb between the whorls fills the gaps on the leader: shorter, nearly level
+    // and stiffer than the whorl limbs, so the tiers stay apart.
     if (rng.next() < (g.interWhorl ?? 0.6)) {
       const yy = y + spacing * rng.range(0.3, 0.7);
       growLimb({
         params, rng, addNode, host: leaderAt(yy), az: rng.range(0, Math.PI * 2), t: yy / H,
-        profile, k: rng.range(0.45, 0.75), ground, step,
+        profile, k: rng.range(0.5, 0.8), ground, step, between: true,
       });
     }
     y += spacing * rng.range(0.85, 1.15);
@@ -127,14 +130,14 @@ export function growWhorledFrame({ params, rng, addNode, crown }) {
   return { leader, trunkTopY: crownBase };
 }
 
-function growLimb({ params, rng, addNode, host, az, t, profile, k, ground, step }) {
+function growLimb({ params, rng, addNode, host, az, t, profile, k, ground, step, between = false }) {
   const g = params.growth;
   const out = new THREE.Vector3(Math.cos(az), 0, Math.sin(az));
   const side = new THREE.Vector3(-out.z, 0, out.x);
   // Low limbs leave the stem level or a little down, sag, and turn up at the tips; high limbs rise.
   const [p0, p1] = g.limbPitch ?? [-14, 34];
-  const pitch0 = (p0 + (p1 - p0) * t + rng.signed() * 6) * DEG;
-  const sag = (g.limbSag ?? 30) * (1 - 0.6 * t) * DEG * rng.range(0.8, 1.2);
+  const pitch0 = (between ? 2 + rng.signed() * 8 : p0 + (p1 - p0) * t + rng.signed() * 6) * DEG;
+  const sag = (g.limbSag ?? 30) * (between ? 0.4 : 1 - 0.6 * t) * DEG * rng.range(0.8, 1.2);
   const upturn = (g.tipUpturn ?? 24) * (1 - 0.5 * t) * DEG;
   const angAt = s => pitch0 - sag * s * s + (s > 0.68 ? upturn * (s - 0.68) / 0.32 : 0);
   // Length so that the tip reaches the crown profile at the height the tip sags to (the profile
@@ -175,7 +178,7 @@ function growLimb({ params, rng, addNode, host, az, t, profile, k, ground, step 
 
   // Side shoots: alternate left and right along the outer part of the limb, forward and hanging a little
   // (Norway spruce side shoots hang from the limbs in a comb). Low limbs are bare near the stem.
-  const bare = (g.bareInner ?? 0.18) + 0.25 * Math.max(0, 1 - t / 0.3);
+  const bare = (g.bareInner ?? 0.18) + 0.22 * Math.max(0, 1 - t / 0.33);
   const hang = (g.sideHang ?? 22) * (1 - 0.5 * t) * DEG;
   const fwd = (g.sideAngle ?? 52) * DEG;
   for (let i = 0; i < limb.length - 1; i++) {
@@ -204,18 +207,21 @@ function growLimb({ params, rng, addNode, host, az, t, profile, k, ground, step 
         sNode = addNode(sNode, p, d, 2);
         shoot.push(sNode);
       }
-      // Short third-order pairs on the longer side shoots.
-      if (ls > step * 2.2 && shoot.length >= 2) {
-        const mid = shoot[Math.floor(shoot.length / 2) - 1];
+      // Third-order pairs along the longer side shoots, shorter toward the shoot's tip: the fine
+      // herringbone that fills a spruce's sprays (`thirdPairs` of them at most, by the shoot's length).
+      const pairs = Math.min(g.thirdPairs ?? 1, Math.floor(ls / (step * 1.1)));
+      for (let q = 0; q < pairs && shoot.length >= 2; q++) {
+        const fq = pairs === 1 ? 0.5 : 0.3 + (0.48 * q) / (pairs - 1);
+        const host3 = shoot[Math.min(shoot.length - 2, Math.max(0, Math.round(fq * shoot.length) - 1))];
         for (const s3 of [-1, 1]) {
-          const lat3 = new THREE.Vector3().crossVectors(UP, mid.dir).normalize().multiplyScalar(s3);
-          const d3 = mid.dir.clone().multiplyScalar(0.7).addScaledVector(lat3, 0.7);
-          d3.y -= 0.12;
+          const lat3 = new THREE.Vector3().crossVectors(UP, host3.dir).normalize().multiplyScalar(s3);
+          const d3 = host3.dir.clone().multiplyScalar(0.7).addScaledVector(lat3, 0.7);
+          d3.y -= 0.15;
           d3.normalize();
-          const l3 = ls * 0.36 * rng.range(0.8, 1.2);
-          const p = mid.pos.clone().addScaledVector(d3, l3);
+          const l3 = ls * 0.38 * (1 - 0.5 * fq) * rng.range(0.8, 1.2);
+          const p = host3.pos.clone().addScaledVector(d3, l3);
           p.y = Math.max(p.y, ground);
-          addNode(mid, p, d3, 3);
+          addNode(host3, p, d3, 3);
         }
       }
     }

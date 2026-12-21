@@ -831,18 +831,28 @@ export const SPECIES = {
     growth: {
       forkStyle: 'whorled',
       stepLength: 0.42,
-      whorlSpacing: 0.034,
-      limbsPerWhorl: [5, 7],
+      // Open tiers: whorls a little apart, one in eight limbs missing, few limbs between the whorls, so
+      // light and sky show between the layers.
+      whorlSpacing: 0.036,
+      limbsPerWhorl: [5, 8],
       limbGap: 0.12,
-      interWhorl: 0.6,
-      limbPitch: [-22, 28],
-      limbSag: 40,
-      tipUpturn: 26,
-      bareInner: 0.16,
+      interWhorl: 0.5,
+      // Limbs a little longer or shorter than the outline (a ragged edge, not a clipped cone), level low
+      // down and rising toward the top, sagging in the middle and turning up at the tips.
+      limbReach: [0.9, 1.2],
+      limbPitch: [-10, 20],
+      limbSag: 34,
+      tipUpturn: 24,
+      // The skirt: the lowest limbs sag to about half a metre above the ground.
+      skirtFloor: 0.022,
+      bareInner: 0.22,
+      // Side shoots alternate left and right in one flat comb along the limb and hang a little; up to
+      // three pairs of short shoots on each of them.
       sideLength: 0.42,
-      sideAngle: 52,
-      sideHang: 58,
-      sidePairs: 0.5,
+      sideAngle: 51,
+      sideHang: 30,
+      sidePairs: 0,
+      thirdPairs: 3,
       tipRadius: 0.006,
       pipeExponent: 2.3,
       baseRadiusScale: 0.95,

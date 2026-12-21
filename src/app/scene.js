@@ -219,6 +219,10 @@ export class StudioScene {
     } else if (preset === 'seams') {
       target.set(0, crownBase * 1.08, 0);
       pos.set(2.8, crownBase * 0.95, 3.6);
+    } else if (preset === 'near') {
+      // Standing a few metres from the crown's edge at eye height, looking at its lower half.
+      target.set(center.x, h * 0.22, center.z);
+      pos.set(center.x + r * 1.3, 1.7, center.z + r * 2.4);
     } else if (preset === 'under') {
       // Looking up into the crown from beside the trunk, where leaf undersides dominate.
       target.set(center.x, h * 0.72, center.z);
