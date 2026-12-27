@@ -239,6 +239,43 @@ export function buildSidebarUI(container, {
     onInput: v => onParamChange('trunkRatio', v, true),
   });
   addSlider(secArch, {
+    id: 'twigBends',
+    label: 'Crooked Twigs',
+    min: 0,
+    max: 1,
+    step: 0.05,
+    value: state.params.growth.twigBends,
+    format: v => `${Math.round(v * 100)}%`,
+    onInput: v => onParamChange('growth.twigBends', v, true),
+  });
+  addSlider(secArch, {
+    id: 'fineTwigs',
+    label: 'Fine Side Twigs',
+    min: 0,
+    max: 1,
+    step: 0.05,
+    value: state.params.growth.fineTwigs,
+    format: v => `${Math.round(v * 100)}%`,
+    onInput: v => onParamChange('growth.fineTwigs', v, true),
+  });
+  refs.fineTwigs.field.appendChild(
+    el('span', { class: 'hint', text: 'Short bare twigs, best on a tree without leaves. LOD1, LOD2 and Lite leave them out.' }),
+  );
+
+  const leavesSelect = el('select', {
+    onChange: () => onParamChange('foliage.leafless', leavesSelect.value === 'off', true),
+  }, [
+    el('option', { value: 'on', text: 'With leaves' }),
+    el('option', { value: 'off', text: 'Bare tree (no leaves in the exports either)' }),
+  ]);
+  leavesSelect.value = state.params.foliage.leafless ? 'off' : 'on';
+  secArch.appendChild(el('div', { class: 'field' }, [
+    el('label', { text: 'Leaves' }),
+    leavesSelect,
+  ]));
+  refs.leafless = { set: v => { leavesSelect.value = v ? 'off' : 'on'; } };
+
+  addSlider(secArch, {
     id: 'autumnMix',
     label: 'Autumn Foliage Mix',
     min: 0,
@@ -467,6 +504,9 @@ export function buildSidebarUI(container, {
       refs.height.set(s.params.height);
       refs.crownWidth.set(s.params.crown.widthRatio);
       refs.trunkRatio.set(s.params.trunkRatio);
+      refs.twigBends.set(s.params.growth.twigBends);
+      refs.fineTwigs.set(s.params.growth.fineTwigs);
+      refs.leafless.set(Boolean(s.params.foliage.leafless));
       refs.autumnMix.set(s.params.foliage.autumnMix);
       refs.leafSize.set(s.params.foliage.leafSize);
       refs.leafDensity.set(s.params.foliage.density);

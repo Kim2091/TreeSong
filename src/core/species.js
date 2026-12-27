@@ -810,6 +810,9 @@ export const SPECIES_LIST = Object.values(SPECIES);
 export function createTreeParams(speciesId = DEFAULT_SPECIES_ID, overrides = {}) {
   const base = structuredClone(SPECIES[speciesId] ?? SPECIES[DEFAULT_SPECIES_ID]);
   base.foliage.density = 1; // Leaf-count multiplier, 0.5 to 2.5.
+  base.foliage.leafless = false; // A bare tree, in the preview and in every export.
+  base.growth.twigBends = 0; // How far thin branches turn at their buds, 0 to 1.
+  base.growth.fineTwigs = 0; // Short bare twigs at the buds, 0 to 1.
   return mergeDeep(base, overrides);
 }
 

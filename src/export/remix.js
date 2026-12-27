@@ -9,7 +9,7 @@ import { BARK_CATALOG, FOLIAGE_CATALOG } from '../core/texture-catalog.js';
 import { LOD_PRESETS } from '../core/tree.js';
 import { foliageNormalsForPathTracing } from './usd.js';
 import { writeUsdc } from './usdc.js';
-import { hasExposedWood, splitWoodGeometry } from './wood-parts.js';
+import { hasExposedWood, hasTriangles, splitWoodGeometry } from './wood-parts.js';
 
 /** Units offered for the Remix export, as meters per unit. */
 export const REMIX_UNITS = Object.freeze({ m: 1, cm: 0.01, in: 0.0254 });
@@ -104,8 +104,8 @@ export function remixTextureSet(params) {
 }
 
 /** The DDS file names that an export needs from a texture set. */
-export function remixTextureFiles(set, { exposedWood = true } = {}) {
-  const materials = exposedWood ? [set.bark, set.exposedWood, set.leaf] : [set.bark, set.leaf];
+export function remixTextureFiles(set, { exposedWood = true, leaves = true } = {}) {
+  const materials = [set.bark, ...(exposedWood ? [set.exposedWood] : []), ...(leaves ? [set.leaf] : [])];
   return materials.flatMap(files => Object.values(files ?? {})).filter(Boolean);
 }
 
@@ -263,6 +263,7 @@ export function buildRemixAsset(tree, geometries, opts = {}) {
   const { wood, foliage } = geometries;
   const { name, seed } = tree.params;
   const { bark, exposed } = splitWoodGeometry(wood);
+  const leaves = hasTriangles(foliage);
 
   return {
     defaultPrim: 'TreeSongTree',
@@ -292,7 +293,7 @@ export function buildRemixAsset(tree, geometries, opts = {}) {
           normals: exposed.attributes.normal,
           st: woodSt(exposed),
         })] : []),
-        meshPrim({
+        ...(leaves ? [meshPrim({
           name: 'Foliage',
           geometry: foliage,
           materialPath: '/TreeSongTree/Looks/Leaves',
@@ -300,14 +301,14 @@ export function buildRemixAsset(tree, geometries, opts = {}) {
           frame,
           normals: foliageNormalsForPathTracing(foliage) ?? foliage.attributes.normal,
           st: foliageSt(foliage),
-        }),
+        })] : []),
         {
           name: 'Looks',
           typeName: 'Scope',
           children: [
             materialPrim({ name: 'Bark', textures: textures.bark, wrap: WRAP_REPEAT }),
             ...(exposed ? [materialPrim({ name: 'ExposedWood', textures: textures.exposedWood, wrap: WRAP_CLAMP })] : []),
-            materialPrim({ name: 'Leaves', textures: textures.leaf, wrap: WRAP_CLAMP, thinOpaque: true }),
+            ...(leaves ? [materialPrim({ name: 'Leaves', textures: textures.leaf, wrap: WRAP_CLAMP, thinOpaque: true })] : []),
           ],
         },
       ],
@@ -363,6 +364,7 @@ function buildAssetLayer(tree, { preset, geometries, ...options }) {
       layer: buildRemixAsset(tree, source, options),
       stats: built?.stats ?? null,
       exposedWood: hasExposedWood(source.wood),
+      leaves: hasTriangles(source.foliage),
     };
   } finally {
     built?.wood.dispose();
@@ -372,8 +374,8 @@ function buildAssetLayer(tree, { preset, geometries, ...options }) {
 
 /** Build and serialize the asset, so that only its bytes are held while the textures are built. */
 function buildAssetFile(tree, options) {
-  const { layer, stats, exposedWood } = buildAssetLayer(tree, options);
-  return { bytes: writeUsdc(layer), stats, exposedWood };
+  const { layer, ...info } = buildAssetLayer(tree, options);
+  return { bytes: writeUsdc(layer), ...info };
 }
 
 /**
@@ -401,11 +403,11 @@ export async function buildRemixMod(tree, opts = {}) {
   const assetPath = `assets/${assetName}.usdc`;
 
   // The geometry decides whether the exposed wood textures are needed, so the asset comes first.
-  const { bytes: assetBytes, stats, exposedWood } = buildAssetFile(tree, {
+  const { bytes: assetBytes, stats, exposedWood, leaves } = buildAssetFile(tree, {
     preset, geometries: opts.geometries, upAxis, metersPerUnit, textures,
   });
 
-  const files = remixTextureFiles(textures, { exposedWood });
+  const files = remixTextureFiles(textures, { exposedWood, leaves });
   const loaded = [];
   for (let i = 0; i < files.length; i++) {
     const file = files[i];

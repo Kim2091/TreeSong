@@ -161,7 +161,10 @@ export function buildWoodGeometry(skeleton, detail = {}) {
     if (dropTinyTwigs && !chain.isTrunk && !chain.isRoot && chain.baseRadius < 0.012 && chain.order >= 3) {
       continue;
     }
-    let chainToMesh = chain;
+    // Rings that carry a branch are kept. Fine twigs only count where they are built.
+    const pinnedIndices = dropTinyTwigs || !chain.twigIndices
+      ? chain.pinnedIndices : [...chain.pinnedIndices, ...chain.twigIndices];
+    let chainToMesh = pinnedIndices === chain.pinnedIndices ? chain : { ...chain, pinnedIndices };
     let isSdfContinuation = false;
     if (coveredEnd !== undefined && coveredEnd > 0) {
       // Seamlessly continue outer limb/root tucked 1 ring inside the welded SDF tip
@@ -184,7 +187,7 @@ export function buildWoodGeometry(skeleton, detail = {}) {
         baseRadius: normSecs[0].radius,
         length: Math.max(1e-4, normSecs[normSecs.length - 1].distance),
         junctions: [],
-        pinnedIndices: (chain.pinnedIndices ?? []).map(idx => idx - startSec).filter(idx => idx > 0 && idx < normSecs.length - 1),
+        pinnedIndices: (pinnedIndices ?? []).map(idx => idx - startSec).filter(idx => idx > 0 && idx < normSecs.length - 1),
       };
     }
 

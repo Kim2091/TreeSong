@@ -6,6 +6,7 @@
 import * as THREE from 'three';
 import { RNG, curlNoise3D, fbm3D } from './rng.js';
 import { placeSnags } from './trunk-features.js';
+import { bendTwigs, growFineTwigs, sampleSections } from './twig-habit.js';
 
 const UP = new THREE.Vector3(0, 1, 0);
 const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5));
@@ -769,6 +770,12 @@ export function generateTreeSkeleton(params) {
 
   buildChain(nodes[0], -1, 0, 0, UP.clone(), false);
 
+  // Buds on thin wood. They have their own random stream, and without them the tree stays as it was.
+  const twigBends = THREE.MathUtils.clamp(g.twigBends ?? 0, 0, 1);
+  const fineTwigs = THREE.MathUtils.clamp(g.fineTwigs ?? 0, 0, 1);
+  const buds = twigBends > 0 || fineTwigs > 0
+    ? bendTwigs({ chains, nodes, bends: twigBends, rng: rng.fork(821) }) : null;
+
   // =========================================================================
   // STAGE 5: Grounded Fluted Buttress Surface Roots + Dead Lower Snags
   // =========================================================================
@@ -846,6 +853,27 @@ export function generateTreeSkeleton(params) {
     }
   }
 
+  // Fine bare twigs at the buds, appended last like the snags.
+  if (fineTwigs > 0) {
+    const twigs = growFineTwigs({
+      chains, buds, amount: fineTwigs, bends: twigBends, opposite: params.foliage.phyllotaxis === 'opposite', rng: rng.fork(827),
+    });
+    for (const twig of twigs) {
+      chains.push({
+        id: chains.length,
+        isMajorFork: false,
+        isTrunk: false,
+        isRoot: false,
+        isSnag: false,
+        isWeeping: false,
+        isFineTwig: true,
+        junctions: [],
+        weldForks: [],
+        ...twig,
+      });
+    }
+  }
+
   // =========================================================================
   // STAGE 6: Botanical Leaf / Blossom Site Generation with True Phyllotaxis
   // =========================================================================
@@ -869,11 +897,11 @@ export function generateTreeSkeleton(params) {
     return new THREE.Quaternion().setFromRotationMatrix(m);
   };
 
-  for (const chain of chains) {
-    if (chain.isRoot || chain.isSnag || chain.isTrunk) continue;
+  for (const chain of f.leafless ? [] : chains) {
+    if (chain.isRoot || chain.isSnag || chain.isTrunk || chain.isFineTwig) continue;
     // Leaves populate all outer twig zones (order >= 2, weeping curtains, and the
     // outer sunlit 45% of primary scaffolds so foliage pads coalesce richly).
-    const isPrimaryOuter = chain.order === 1 && chain.sections.length >= 4;
+    const isPrimaryOuter = chain.order === 1 && (chain.grownSections ?? chain.sections.length) >= 4;
     const isOuterChain = chain.order >= 2 || chain.isWeeping || chain.isInnerTwig || isPrimaryOuter;
     if (!isOuterChain) continue;
 
@@ -891,6 +919,8 @@ export function generateTreeSkeleton(params) {
     const phase = leafRng.range(0, Math.PI * 2);
 
     const sampleChain = (u) => {
+      // Sections stand closer where a branch has buds, so its leaves go by distance.
+      if (buds?.has(chain.id)) return sampleSections(secs, THREE.MathUtils.clamp(u, 0, 1) * chain.length);
       const p = THREE.MathUtils.clamp(u, 0, 1) * (secs.length - 1);
       const idx = Math.floor(p);
       const frac = p - idx;
