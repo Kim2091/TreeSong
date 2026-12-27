@@ -45,6 +45,9 @@ Options:
   --budget <number>      Explicit triangle budget override (e.g. 95000, 36000, 14000)
   --autumn <0..1>        Autumn foliage color blend (default: species default)
   --leaf-density <0.5..2.5> Leaf density multiplier (default: species default)
+  --leafless             Bare tree without leaves
+  --twig-bends <0..1>    How far thin branches bend at their buds (default: 0)
+  --fine-twigs <0..1>    Short bare twigs at the buds (default: 0)
   --bark-dir <path>      Optional custom PolyHaven / FreePBR bark folder for USD export
   --format <glb,usd,remix> Output format(s), comma-separated (default: glb,usd)
                          remix writes <stem>_<preset>.zip, a .usdc asset with DDS textures
@@ -78,7 +81,7 @@ function parseArgs(argv) {
   return { cmd, opts };
 }
 
-function loadGlbTextureBuffers(params, customBarkDir, leafScale, withExposedWood) {
+function loadGlbTextureBuffers(params, customBarkDir, leafScale, withExposedWood, withLeaves) {
   const readSlot = (absPath) => {
     if (!absPath || !fs.existsSync(absPath)) return null;
     const name = path.basename(absPath, path.extname(absPath));
@@ -104,11 +107,11 @@ function loadGlbTextureBuffers(params, customBarkDir, leafScale, withExposedWood
   }
 
   const l = getBundledFoliageUrls(params.foliage.shape, path.join(PUBLIC_DIR, 'textures/foliage'));
-  const foliage = {
+  const foliage = withLeaves ? {
     color: { bytes: bakeLeafAlbedoFile(l.color, leafScale), mimeType: 'image/jpeg', name: path.basename(l.color, '.jpg').replace('_Color', '_Albedo') },
     normal: readSlot(l.normal),
     roughness: readSlot(l.roughness),
-  };
+  } : null;
   let exposedWood = null;
   if (withExposedWood) {
     const w = getExposedWoodUrls(path.join(PUBLIC_DIR, 'textures/wood'));
@@ -117,7 +120,7 @@ function loadGlbTextureBuffers(params, customBarkDir, leafScale, withExposedWood
   return { bark, exposedWood, foliage };
 }
 
-function resolveUsdTextures(params, outDir, copyTextures, customBarkDir, leafScale, stem, withExposedWood) {
+function resolveUsdTextures(params, outDir, copyTextures, customBarkDir, leafScale, stem, withExposedWood, withLeaves) {
   const texOutDir = path.join(outDir, 'textures');
   const copyOrRel = (absPath, relSubdir) => {
     if (!absPath || !fs.existsSync(absPath)) return null;
@@ -151,17 +154,20 @@ function resolveUsdTextures(params, outDir, copyTextures, customBarkDir, leafSca
     };
   }
 
-  const bundledLeaf = getBundledFoliageUrls(params.foliage.shape, path.join(PUBLIC_DIR, 'textures/foliage'));
-  // The baked albedo is specific to this tree, so it is always written next to the export.
-  const albedoRel = `textures/foliage/${stem}_leaf_albedo.jpg`;
-  fs.mkdirSync(path.join(texOutDir, 'foliage'), { recursive: true });
-  fs.writeFileSync(path.join(outDir, albedoRel), bakeLeafAlbedoFile(bundledLeaf.color, leafScale));
-  const foliagePaths = {
-    color: `./${albedoRel}`,
-    normal: copyOrRel(bundledLeaf.normal, 'foliage'),
-    roughness: copyOrRel(bundledLeaf.roughness, 'foliage'),
-    subsurface: copyOrRel(bundledLeaf.subsurface, 'foliage'),
-  };
+  let foliagePaths = {};
+  if (withLeaves) {
+    const bundledLeaf = getBundledFoliageUrls(params.foliage.shape, path.join(PUBLIC_DIR, 'textures/foliage'));
+    // The baked albedo is specific to this tree, so it is always written next to the export.
+    const albedoRel = `textures/foliage/${stem}_leaf_albedo.jpg`;
+    fs.mkdirSync(path.join(texOutDir, 'foliage'), { recursive: true });
+    fs.writeFileSync(path.join(outDir, albedoRel), bakeLeafAlbedoFile(bundledLeaf.color, leafScale));
+    foliagePaths = {
+      color: `./${albedoRel}`,
+      normal: copyOrRel(bundledLeaf.normal, 'foliage'),
+      roughness: copyOrRel(bundledLeaf.roughness, 'foliage'),
+      subsurface: copyOrRel(bundledLeaf.subsurface, 'foliage'),
+    };
+  }
 
   let exposedWoodPaths = {};
   if (withExposedWood) {
@@ -231,7 +237,15 @@ function parseLeafDensity(value) {
   return density;
 }
 
-async function generateOne({ speciesId, seed, lod, budget, autumn, leafDensity, formats, outDir, copyTextures, barkDir, remix }) {
+/** A number from 0 to 1, or undefined when the option is not given. */
+function parseShare(flag, value) {
+  if (value === undefined) return undefined;
+  const share = value === true ? NaN : Number(value);
+  if (!(share >= 0 && share <= 1)) throw new Error(`${flag} must be a number from 0 to 1, got "${value}".`);
+  return share;
+}
+
+async function generateOne({ speciesId, seed, lod, budget, autumn, leafDensity, leafless, growth, formats, outDir, copyTextures, barkDir, remix }) {
   if (!SPECIES[speciesId]) {
     throw new Error(`Unknown species "${speciesId}". Run "treesong list" to see valid ids.`);
   }
@@ -240,7 +254,9 @@ async function generateOne({ speciesId, seed, lod, budget, autumn, leafDensity, 
   const foliage = {};
   if (autumn !== undefined) foliage.autumnMix = Math.max(0, Math.min(1, Number(autumn)));
   if (leafDensity !== undefined) foliage.density = leafDensity;
+  if (leafless) foliage.leafless = true;
   if (Object.keys(foliage).length) overrides.foliage = foliage;
+  if (growth) overrides.growth = growth;
 
   const tGrow0 = performance.now();
   const tree = new TreeSongTree(speciesId, overrides);
@@ -276,16 +292,17 @@ async function generateOne({ speciesId, seed, lod, budget, autumn, leafDensity, 
   const written = [];
   const leafScale = leafColorScale([tree.foliageMesh.geometry]);
   const withExposedWood = hasExposedWood(tree.woodMesh.geometry);
+  const withLeaves = !params.foliage.leafless;
 
   if (formats.includes('glb')) {
-    const glbTextures = loadGlbTextureBuffers(params, barkDir, leafScale, withExposedWood);
+    const glbTextures = loadGlbTextureBuffers(params, barkDir, leafScale, withExposedWood, withLeaves);
     const glbBuf = await exportGLB(tree, { binary: true, textures: glbTextures, leafScale });
     const outPath = path.join(outDir, `${stem}.glb`);
     fs.writeFileSync(outPath, Buffer.from(glbBuf));
     written.push(outPath);
   }
   if (formats.includes('usd') || formats.includes('usda')) {
-    const texturePaths = resolveUsdTextures(params, outDir, copyTextures, barkDir, leafScale, stem, withExposedWood);
+    const texturePaths = resolveUsdTextures(params, outDir, copyTextures, barkDir, leafScale, stem, withExposedWood, withLeaves);
     const usda = exportUSDA(tree, { texturePaths, leafScale });
     const outPath = path.join(outDir, `${stem}.usda`);
     fs.writeFileSync(outPath, usda);
@@ -335,6 +352,11 @@ async function main() {
   const barkDir = opts['bark-dir'] ? path.resolve(process.cwd(), opts['bark-dir']) : null;
   const remix = formats.includes('remix') ? parseRemixOptions(opts) : null;
   const leafDensity = parseLeafDensity(opts['leaf-density']);
+  const leafless = Boolean(opts.leafless);
+  const growth = {
+    twigBends: parseShare('--twig-bends', opts['twig-bends']),
+    fineTwigs: parseShare('--fine-twigs', opts['fine-twigs']),
+  };
 
   if (cmd === 'generate') {
     const lods = parseLods('--lod', opts.lod ?? 'lod0');
@@ -347,6 +369,8 @@ async function main() {
       budget: opts.budget,
       autumn: opts.autumn,
       leafDensity,
+      leafless,
+      growth,
       formats,
       outDir,
       copyTextures,
@@ -371,6 +395,8 @@ async function main() {
           budget: opts.budget,
           autumn: opts.autumn,
           leafDensity,
+          leafless,
+          growth,
           formats,
           outDir,
           copyTextures,

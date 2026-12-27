@@ -8,7 +8,7 @@ import * as THREE from 'three';
 import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
 import { scaledLeafColors } from './leaf-albedo.js';
 import { WOOD_GROUP } from '../core/exposed-wood.js';
-import { splitWoodGeometry } from './wood-parts.js';
+import { hasTriangles, splitWoodGeometry } from './wood-parts.js';
 
 const exporter = new GLTFExporter();
 const PREVIEW_ONLY_ATTRIBUTES = ['leafLocalNormal', 'leafCanopyNormal', 'leafAO', 'leafTile'];
@@ -223,6 +223,8 @@ function exportMesh(source, material, leafScale, embedded, materials) {
  * Returns the nodes that replace `node`.
  */
 function exportCopy(node, leafScale, embedded, materials) {
+  // glTF does not allow empty meshes, and the foliage of a leafless tree is one.
+  if (node.isMesh && !hasTriangles(node.geometry)) return [];
   const copies = [];
   if (node.isMesh && Array.isArray(node.material)) {
     const { bark, exposed } = splitWoodGeometry(node.geometry);
@@ -247,7 +249,9 @@ function exportCopy(node, leafScale, embedded, materials) {
     copy.quaternion.copy(node.quaternion);
     copy.scale.copy(node.scale);
   }
-  for (const child of node.children) copies[0].add(...exportCopy(child, leafScale, embedded, materials));
+  for (const child of node.children) {
+    for (const copy of exportCopy(child, leafScale, embedded, materials)) copies[0].add(copy);
+  }
   return copies;
 }
 

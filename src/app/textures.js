@@ -182,7 +182,7 @@ export class TextureManager {
    * custom dropped barks) for portable ZIP/USD/GLB exports. The exposed wood atlas is included
    * only when `exposedWood` is set, because not every tree has exposed wood.
    */
-  async collectExportTextures(params, leafScale, { exposedWood = false } = {}) {
+  async collectExportTextures(params, leafScale, { exposedWood = false, leaves = true } = {}) {
     const custom = this.customBarks.get(params.bark.preset);
     const barkUrls = custom ? custom.urls : getBundledBarkUrls(params.bark.preset, './textures/bark');
     const leafUrls = getBundledFoliageUrls(params.foliage.shape, './textures/foliage');
@@ -238,7 +238,7 @@ export class TextureManager {
       }
     }
 
-    for (const slot of ['color', 'normal', 'roughness', 'subsurface']) {
+    for (const slot of leaves ? ['color', 'normal', 'roughness', 'subsurface'] : []) {
       const url = leafUrls[slot];
       if (!url) continue;
       let basename = url.split('/').pop();

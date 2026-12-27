@@ -346,6 +346,7 @@ document.getElementById('btn-export-glb').addEventListener('click', async () => 
     const leafScale = leafColorScale([tree.foliageMesh.geometry]);
     const { glbTextures } = await textures.collectExportTextures(tree.params, leafScale, {
       exposedWood: hasExposedWood(tree.woodMesh.geometry),
+      leaves: !tree.params.foliage.leafless,
     });
     const buf = await exportGLB(tree, { binary: true, textures: glbTextures, leafScale });
     const tag = state.lod ?? `${Math.round(state.targetTris / 1000)}k`;
@@ -369,6 +370,7 @@ document.getElementById('btn-export-usd').addEventListener('click', async () => 
     const leafScale = leafColorScale([tree.foliageMesh.geometry]);
     const { zipEntries, usdPaths } = await textures.collectExportTextures(tree.params, leafScale, {
       exposedWood: hasExposedWood(tree.woodMesh.geometry),
+      leaves: !tree.params.foliage.leafless,
     });
     const usdBytes = exportUSDA(tree, { texturePaths: usdPaths, leafScale });
     const zipBytes = createZip([
@@ -392,6 +394,7 @@ document.getElementById('btn-export-usd-lods').addEventListener('click', async (
     const leafScale = leafColorScale(lods.map(l => l.foliage));
     const { zipEntries, usdPaths } = await textures.collectExportTextures(tree.params, leafScale, {
       exposedWood: lods.some(l => hasExposedWood(l.wood)),
+      leaves: !tree.params.foliage.leafless,
     });
     const entries = [];
     for (const { key, wood, foliage } of lods) {
@@ -417,6 +420,7 @@ document.getElementById('btn-export-lods').addEventListener('click', async () =>
     const leafScale = leafColorScale(lods.map(l => l.foliage));
     const { glbTextures } = await textures.collectExportTextures(tree.params, leafScale, {
       exposedWood: lods.some(l => hasExposedWood(l.wood)),
+      leaves: !tree.params.foliage.leafless,
     });
     const root = new THREE.Group();
     root.name = `${tree.params.id}_LODs`;
@@ -498,6 +502,9 @@ if (shotCam) {
     state.leafTier = LOD_PRESETS[lod].leafTier;
   }
   if (shotParams.has('density')) tree.params.foliage.density = Number(shotParams.get('density'));
+  if (shotParams.has('leafless')) tree.params.foliage.leafless = true;
+  if (shotParams.has('bends')) tree.params.growth.twigBends = Number(shotParams.get('bends'));
+  if (shotParams.has('twigs')) tree.params.growth.fineTwigs = Number(shotParams.get('twigs'));
   state.windEnabled = false;
   if (shotParams.has('crease')) tree.params.foliage.midribCrease = true;
   if (shotParams.has('sun')) state.sunElevation = Number(shotParams.get('sun'));

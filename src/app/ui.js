@@ -150,7 +150,7 @@ export function buildSidebarUI(container, {
   secLod.appendChild(el('div', { class: 'field' }, [
     el('label', { text: 'High-Poly Preset (Close-ups)' }),
     highPolyRow,
-    el('span', { class: 'hint', text: '0.6M to 4M triangles at 100% density. Slower to build, export and preview.' }),
+    el('span', { class: 'hint', text: '0.7M to 4.3M triangles at 100% density. Slower to build, export and preview.' }),
   ]));
   refs.lod = {
     set(key) {
@@ -238,6 +238,43 @@ export function buildSidebarUI(container, {
     format: v => `${Math.round(v * 100)}%`,
     onInput: v => onParamChange('trunkRatio', v, true),
   });
+  addSlider(secArch, {
+    id: 'twigBends',
+    label: 'Crooked Twigs',
+    min: 0,
+    max: 1,
+    step: 0.05,
+    value: state.params.growth.twigBends,
+    format: v => `${Math.round(v * 100)}%`,
+    onInput: v => onParamChange('growth.twigBends', v, true),
+  });
+  addSlider(secArch, {
+    id: 'fineTwigs',
+    label: 'Fine Side Twigs',
+    min: 0,
+    max: 1,
+    step: 0.05,
+    value: state.params.growth.fineTwigs,
+    format: v => `${Math.round(v * 100)}%`,
+    onInput: v => onParamChange('growth.fineTwigs', v, true),
+  });
+  refs.fineTwigs.field.appendChild(
+    el('span', { class: 'hint', text: 'Short bare twigs, best on a tree without leaves. LOD1, LOD2 and Lite leave them out.' }),
+  );
+
+  const leavesSelect = el('select', {
+    onChange: () => onParamChange('foliage.leafless', leavesSelect.value === 'off', true),
+  }, [
+    el('option', { value: 'on', text: 'With leaves' }),
+    el('option', { value: 'off', text: 'Bare tree (no leaves in the exports either)' }),
+  ]);
+  leavesSelect.value = state.params.foliage.leafless ? 'off' : 'on';
+  secArch.appendChild(el('div', { class: 'field' }, [
+    el('label', { text: 'Leaves' }),
+    leavesSelect,
+  ]));
+  refs.leafless = { set: v => { leavesSelect.value = v ? 'off' : 'on'; } };
+
   addSlider(secArch, {
     id: 'autumnMix',
     label: 'Autumn Foliage Mix',
@@ -395,10 +432,10 @@ export function buildSidebarUI(container, {
     return select;
   };
   const remixQuality = remixSelect('Quality', [
-    ['ultra', 'Ultra (1.5M to 4M tris)'],
-    ['high', 'High Poly (0.6M to 1.6M tris)'],
-    ['hero', 'Hero (60k to 250k tris)'],
-    ['lite', 'Lite (50k to 200k tris)'],
+    ['ultra', 'Ultra (1.8M to 4.3M tris)'],
+    ['high', 'High Poly (0.7M to 1.7M tris)'],
+    ['hero', 'Hero (75k to 265k tris)'],
+    ['lite', 'Lite (60k to 220k tris)'],
   ], 'hero');
   const remixUpAxis = remixSelect('Up Axis', [['Y', 'Y up'], ['Z', 'Z up']], 'Y');
   const remixUnits = remixSelect('Units', [['m', 'Meters'], ['cm', 'Centimeters'], ['in', 'Inches']], 'm');
@@ -467,6 +504,9 @@ export function buildSidebarUI(container, {
       refs.height.set(s.params.height);
       refs.crownWidth.set(s.params.crown.widthRatio);
       refs.trunkRatio.set(s.params.trunkRatio);
+      refs.twigBends.set(s.params.growth.twigBends);
+      refs.fineTwigs.set(s.params.growth.fineTwigs);
+      refs.leafless.set(Boolean(s.params.foliage.leafless));
       refs.autumnMix.set(s.params.foliage.autumnMix);
       refs.leafSize.set(s.params.foliage.leafSize);
       refs.leafDensity.set(s.params.foliage.density);

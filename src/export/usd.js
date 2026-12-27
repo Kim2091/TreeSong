@@ -12,7 +12,7 @@
 import * as THREE from 'three';
 import { PATH_TRACED_NORMAL_BLEND } from '../core/foliage.js';
 import { scaledLeafColors } from './leaf-albedo.js';
-import { splitWoodGeometry } from './wood-parts.js';
+import { hasTriangles, splitWoodGeometry } from './wood-parts.js';
 
 
 const fmtNum = (n) => Number(n.toPrecision(6)).toString();
@@ -350,7 +350,8 @@ export function exportUSDA(tree, { texturePaths = {}, geometries = null, leafSca
   if (exposed) {
     writeMeshBlock(parts, 'ExposedWood', exposed, tree.exposedWoodMaterial, '/TreeSongTree/Looks/ExposedWoodMaterial', false, Boolean(exposedPaths.color));
   }
-  writeMeshBlock(parts, 'Foliage', folGeom, tree.foliageMaterial, '/TreeSongTree/Looks/FoliageMaterial', true, Boolean(leafPaths.color), leafScale);
+  const hasLeaves = hasTriangles(folGeom);
+  if (hasLeaves) writeMeshBlock(parts, 'Foliage', folGeom, tree.foliageMaterial, '/TreeSongTree/Looks/FoliageMaterial', true, Boolean(leafPaths.color), leafScale);
 
   parts.push(
     `  }\n\n` +
@@ -378,7 +379,7 @@ export function exportUSDA(tree, { texturePaths = {}, geometries = null, leafSca
     }));
   }
 
-  parts.push(buildMaterialBlock('FoliageMaterial', {
+  if (hasLeaves) parts.push(buildMaterialBlock('FoliageMaterial', {
     colorTex: leafPaths.color,
     normalTex: leafPaths.normal,
     roughnessTex: leafPaths.roughness,

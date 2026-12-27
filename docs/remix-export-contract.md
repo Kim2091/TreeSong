@@ -18,7 +18,7 @@ The asset has this layout:
 /TreeSongTree              Xform, kind = component, the default prim
   Wood                     Mesh, single-sided, bark only, bound to Looks/Bark
   ExposedWood              Mesh, single-sided, bound to Looks/ExposedWood, optional
-  Foliage                  Mesh, double-sided, bound to Looks/Leaves
+  Foliage                  Mesh, double-sided, bound to Looks/Leaves, optional
   Looks                    Scope
     Bark, ExposedWood,
     Leaves                 Material, outputs:mdl:surface connected to Shader.outputs:out
@@ -27,7 +27,8 @@ The asset has this layout:
 
 The wood geometry has a group per material (`WOOD_GROUP` in `src/core/exposed-wood.js`). Each group
 becomes its own mesh with only the vertices it uses. When the exposed group is empty or absent,
-`ExposedWood`, its material and its three DDS files are all left out.
+`ExposedWood`, its material and its three DDS files are all left out. A leafless tree
+(`foliage.leafless`) likewise has no `Foliage`, `Leaves` material or leaf DDS files.
 
 Meshes are right-handed triangle lists without subdivision:
 

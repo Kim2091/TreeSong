@@ -12,6 +12,11 @@ export function hasExposedWood(geometry) {
   return geometry.groups.some(group => group.materialIndex === WOOD_GROUP.exposed && group.count > 0);
 }
 
+/** Whether a mesh has anything to export. The foliage of a leafless tree has not. */
+export function hasTriangles(geometry) {
+  return (geometry.index ?? geometry.attributes.position).count > 0;
+}
+
 /** Corner indices of a material's groups, which are only copied when there are several. */
 function groupCorners(geometry, materialIndex) {
   const { array } = geometry.index;
