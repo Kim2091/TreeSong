@@ -30,18 +30,22 @@ The export has AperturePBR materials, DDS textures, octahedral normal maps and l
 
 | Quality | Triangles per tree | Geometry | Use for |
 |---|---|---|---|
-| Ultra | 1.5M to 4M | Fine serration, smooth curves, the smoothest wood | A few showcase trees |
-| High Poly | 0.6M to 1.6M | Modeled lobes and teeth, curved blades, leaf stalks, round twigs | Trees the camera gets close to |
-| Hero (default) | 60k to 250k | Simple outlines, folded at the midrib | Most trees |
-| Lite | 50k to 200k | Simple outlines, simpler wood | Trees repeated many times |
+| Ultra | 1.8M to 4.3M | Fine serration, smooth curves, the smoothest wood | A few showcase trees |
+| High Poly | 0.7M to 1.7M | Modeled lobes and teeth, curved blades, leaf stalks, round twigs | Trees the camera gets close to |
+| Hero (default) | 75k to 265k | Simple outlines, folded at the midrib | Most trees |
+| Lite | 60k to 220k | Simple outlines, simpler wood | Trees repeated many times |
 
 The triangle counts are for the 12 species at 100% leaf density. **Leaf Density** goes from 50% to 250% and leaves the branches as they are. Dense trees are capped at 3M triangles for High Poly and 6M for Ultra, and leaves are thinned to fit.
 
 High Poly and Ultra need more memory and VRAM, in the browser and in the game. In the browser they take a few seconds to build and show, and the largest exports can need several GB of RAM.
 
+### Trees from earlier versions
+
+Limbs now grow outward and up without arches, loops or hooked ends. A seed or a saved preset from before this change gives a different tree with the same species, size and settings. It has somewhat more leaves, so exports without a triangle limit get larger. Weeping willow, birch and elm keep their hanging ends.
+
 ### Bare trees
 
-Three controls under **Architecture & Foliage** are off by default, so existing trees and presets stay the same:
+Three controls under **Architecture & Foliage** are off by default:
 
 - **Leaves** set to **Bare tree** leaves them out of the preview and of every export.
 - **Crooked Twigs** makes thin branches straight between their buds, with a small turn at each one. About 70% suits most species. Trunk and thick limbs stay as they are.

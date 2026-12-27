@@ -6,10 +6,40 @@
 import * as THREE from 'three';
 import { RNG, curlNoise3D, fbm3D } from './rng.js';
 import { placeSnags } from './trunk-features.js';
-import { bendTwigs, growFineTwigs, sampleSections } from './twig-habit.js';
+import { TWIG_RADIUS, bendTwigs, growFineTwigs, sampleSections } from './twig-habit.js';
 
 const UP = new THREE.Vector3(0, 1, 0);
 const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5));
+
+/**
+ * How shoots hold their heading. Each shoot keeps the heading it set off with (`home`). Without these limits
+ * a tip chases the next free light round the edge of the crown, and limbs end in arches, loops and hooks.
+ */
+const SHOOT = Object.freeze({
+  /** Light further off a shoot's heading than this is left to other shoots (cosine). */
+  ahead: Math.cos(1.22),
+  /** Largest turn of a leading shoot in one step (radians). */
+  turn: 0.24,
+  /** Largest angle between a leading shoot and its home heading (radians). */
+  stray: 0.62,
+  /** Angle between a side shoot and its parent (radians). */
+  fork: [0.52, 1.0],
+  /** Lowest heading of a shoot (y of a unit vector), and how far it may point back to the trunk axis. */
+  hang: -0.12,
+  inward: -0.12,
+  /** Most steps that a shoot goes on after its last fork. */
+  whip: 5,
+});
+
+/** Turns the unit vector `dir` towards the unit vector `axis` until it is at most `limit` radians away. */
+function limitAngle(dir, axis, limit) {
+  const angle = dir.angleTo(axis);
+  if (angle <= limit) return dir;
+  const side = dir.clone().addScaledVector(axis, -dir.dot(axis));
+  if (side.lengthSq() < 1e-10) return dir.copy(axis);
+  side.normalize();
+  return dir.copy(axis).multiplyScalar(Math.cos(limit)).addScaledVector(side, Math.sin(limit));
+}
 
 /**
  * Spatial hash grid for O(1) average nearest-neighbor queries during space colonization.
@@ -248,6 +278,7 @@ export function generateTreeSkeleton(params) {
       isRoot: Boolean(flags.isRoot),
       isSnag: Boolean(flags.isSnag),
       age: flags.age ?? 0,
+      home: flags.home ?? dir.clone().normalize(),
     };
     nodes.push(node);
     if (parent) parent.children.push(node.id);
@@ -384,6 +415,30 @@ export function generateTreeSkeleton(params) {
   const killSq = g.killRadius * g.killRadius;
   const maxNodes = 2600;
   const accMap = new Map();
+  // The crown's axis: the leader where there is one, else straight up from the main fork.
+  const axisAt = (y) => {
+    let i = leaderNodes.length - 1;
+    while (i > 0 && leaderNodes[i].pos.y > y) i--;
+    return leaderNodes[i].pos;
+  };
+  /** Keeps a heading from hanging or pointing back to the trunk. Returns false if it cannot. */
+  const keepOutward = (dir, pos) => {
+    if (dir.y < SHOOT.hang) dir.y = SHOOT.hang;
+    const axis = axisAt(pos.y);
+    const x = pos.x - axis.x;
+    const z = pos.z - axis.z;
+    const r = Math.hypot(x, z);
+    if (r > 0.5) {
+      const out = (dir.x * x + dir.z * z) / r;
+      if (out < -0.6) return false;
+      if (out < SHOOT.inward) {
+        dir.x += (SHOOT.inward - out) * x / r;
+        dir.z += (SHOOT.inward - out) * z / r;
+      }
+    }
+    dir.normalize();
+    return true;
+  };
   const tmpDir = new THREE.Vector3();
 
   for (let iter = 0; iter < g.maxIterations && nodes.length < maxNodes; iter++) {
@@ -396,10 +451,11 @@ export function generateTreeSkeleton(params) {
       let bestNode = null;
       let bestDistSq = influenceSq;
       grid.queryRadius(att.pos, g.influenceRadius, (node, dSq) => {
-        if (dSq < bestDistSq) {
-          bestDistSq = dSq;
-          bestNode = node;
-        }
+        if (dSq >= bestDistSq) return;
+        // Light beside or behind a shoot belongs to another one, unless it is reached already.
+        if (dSq > killSq && tmpDir.subVectors(att.pos, node.pos).dot(node.dir) < SHOOT.ahead * Math.sqrt(dSq)) return;
+        bestDistSq = dSq;
+        bestNode = node;
       });
       if (!bestNode) continue;
       if (bestDistSq <= killSq) {
@@ -435,14 +491,19 @@ export function generateTreeSkeleton(params) {
       newDir.y += curl.y * g.curlStrength * 0.20 + g.phototropism * 0.14 - g.gravitropism * 0.16;
       newDir.z += curl.z * g.curlStrength * 0.34;
 
-      // Enforce natural acute botanical fork angles (never 90° perpendicular ladder rungs
-      // or backward hooks!): blend toward parent heading whenever dot < 0.48.
-      const alignment = newDir.dot(node.dir);
-      const minDot = node.children.length === 0 ? 0.60 : 0.42;
-      if (alignment < minDot) {
-        const push = (minDot - alignment) * 1.35;
-        newDir.addScaledVector(node.dir, push).normalize();
+      newDir.normalize();
+      const leads = node.children.length === 0;
+      if (leads) {
+        limitAngle(newDir, node.dir, SHOOT.turn);
+        limitAngle(newDir, node.home, SHOOT.stray);
+      } else {
+        // A side shoot leaves at an angle of its own, on the side where it found light.
+        const side = newDir.clone().addScaledVector(node.dir, -newDir.dot(node.dir));
+        if (side.lengthSq() < 0.01) continue;
+        const angle = rng.range(...SHOOT.fork);
+        newDir.copy(node.dir).multiplyScalar(Math.cos(angle)).addScaledVector(side.normalize(), Math.sin(angle));
       }
+      if (!keepOutward(newDir, node.pos)) continue;
 
       // Prevent duplicating an existing child heading on the same node.
       let tooClose = false;
@@ -459,17 +520,16 @@ export function generateTreeSkeleton(params) {
       const nextPos = node.pos.clone().addScaledVector(newDir, step);
       if (nextPos.y < Math.max(0.75, crownBase * 0.68)) continue;
 
-      const child = addNode(node, nextPos, newDir, childOrder);
+      const child = addNode(node, nextPos, newDir, childOrder, leads ? { home: node.home } : {});
       grid.insert(child, child.pos);
       spawned++;
 
       // For strictly opposite species (Maple, Ash), occasionally mirror a young
       // lateral fork on the opposite side of the node.
       if (g.forkStyle === 'opposite' && node.children.length === 2 && childOrder >= 2 && rng.next() < 0.42 && nodes.length < maxNodes) {
-        const oppDir = newDir.clone().reflect(new THREE.Vector3().crossVectors(node.dir, UP).normalize());
-        if (oppDir.lengthSq() > 0.1) {
-          oppDir.y = Math.max(0.05, newDir.y);
-          oppDir.normalize();
+        // The other bud of the pair: the same angle on the opposite side.
+        const oppDir = node.dir.clone().multiplyScalar(2 * newDir.dot(node.dir)).sub(newDir).normalize();
+        if (keepOutward(oppDir, node.pos)) {
           const oppPos = node.pos.clone().addScaledVector(oppDir, step * rng.range(0.78, 0.96));
           if (oppPos.y >= crownBase * 0.72) {
             const oppChild = addNode(node, oppPos, oppDir, childOrder);
@@ -482,11 +542,21 @@ export function generateTreeSkeleton(params) {
     if (spawned === 0) break;
   }
 
+  // A bare whip that outgrew the crown on its own ends a few steps after its last fork.
+  for (const tip of nodes) {
+    if (tip.children.length || tip.order < 1) continue;
+    const whip = [tip];
+    while (whip.at(-1).parentId >= 0 && nodes[whip.at(-1).parentId].children.length === 1) whip.push(nodes[whip.at(-1).parentId]);
+    if (whip.length <= SHOOT.whip || whip.at(-1).isTrunk) continue;
+    whip[whip.length - SHOOT.whip].children.length = 0;
+    for (const node of whip.slice(0, whip.length - SHOOT.whip)) node.isCut = true;
+  }
+
   // =========================================================================
   // STAGE 2b: Pendulous Outer Curtains (Weeping Willow, Silver Birch, Elm)
   // =========================================================================
   if (g.weepingStrength > 0) {
-    const tips = nodes.filter(n => n.children.length === 0 && n.order >= 1 && n.pos.y > crownBase * 0.9);
+    const tips = nodes.filter(n => !n.isCut && n.children.length === 0 && n.order >= 1 && n.pos.y > crownBase * 0.9);
     const isFullWillow = g.forkStyle === 'weeping';
     for (const tip of tips) {
       if (isFullWillow ? rng.next() > 0.64 : rng.next() > g.weepingStrength * 0.85) continue;
@@ -537,13 +607,12 @@ export function generateTreeSkeleton(params) {
   // =========================================================================
   // STAGE 2c: Inner-Crown Lateral Twiglets (Shade Foliage Framework)
   // Real deciduous trees sprout fine curved lateral shoots along mid/upper
-  // scaffolds reaching into the heart of the crown to carry larger shade leaves.
+  // scaffolds in the heart of the crown to carry larger shade leaves.
   // =========================================================================
   const innerRng = rng.fork(613);
-  const innerTarget = new THREE.Vector3(0, crownBase + crownHeight * 0.56, 0);
   const innerHosts = [];
   for (const n of nodes) {
-    if (n.isRoot || n.isSnag || n.isWeeping) continue;
+    if (n.isRoot || n.isSnag || n.isWeeping || n.isCut) continue;
     if (n.pos.y < crownBase + crownHeight * 0.14) continue;
     if (n.order < 1 || n.order > 2) continue;
     const radDist = Math.hypot(n.pos.x, n.pos.z);
@@ -560,19 +629,15 @@ export function generateTreeSkeleton(params) {
   const twigStep = Math.max(0.24, g.stepLength * 0.72);
   for (let i = 0; i < desiredInnerTwigs && nodes.length < maxNodes + 240; i++) {
     const host = innerHosts[i];
-    // Aim naturally at an acute forward-lateral angle gently biased toward the inner crown core!
-    const toCore = innerTarget.clone().sub(host.pos);
-    if (toCore.lengthSq() < 0.04) toCore.set(innerRng.signed(), 0.4, innerRng.signed());
-    toCore.normalize();
     const sideAxis = new THREE.Vector3().crossVectors(host.dir, UP);
     if (sideAxis.lengthSq() < 1e-4) sideAxis.set(1, 0, 0);
     sideAxis.normalize();
     const sideSign = i % 2 === 0 ? 1 : -1;
-    const shootDir = host.dir.clone().multiplyScalar(0.46)
-      .addScaledVector(toCore, 0.34)
+    const shootDir = host.dir.clone().multiplyScalar(0.62)
       .addScaledVector(sideAxis, sideSign * innerRng.range(0.32, 0.62))
       .add(new THREE.Vector3(innerRng.signed() * 0.18, innerRng.range(0.08, 0.34), innerRng.signed() * 0.18))
       .normalize();
+    if (!keepOutward(shootDir, host.pos)) continue;
 
     // Avoid overlapping an existing child on this node
     let clash = false;
@@ -652,11 +717,16 @@ export function generateTreeSkeleton(params) {
     while (curNode) {
       chainNodes.push(curNode);
       if (curNode.children.length === 0) break;
-      // Pick the heaviest child (largest radius / leaf load) as the smooth continuation.
-      let bestChild = nodes[curNode.children[0]];
-      for (let i = 1; i < curNode.children.length; i++) {
-        const cand = nodes[curNode.children[i]];
-        if (cand.radius > bestChild.radius) bestChild = cand;
+      // The branch goes on in the child that is heaviest and straightest ahead.
+      let bestChild = null;
+      let bestScore = -1;
+      for (const cid of curNode.children) {
+        const cand = nodes[cid];
+        const score = cand.radius * (0.3 + 0.7 * Math.max(0, cand.dir.dot(curNode.dir)) ** 2);
+        if (score > bestScore) {
+          bestScore = score;
+          bestChild = cand;
+        }
       }
       curNode = bestChild;
     }
@@ -773,6 +843,11 @@ export function generateTreeSkeleton(params) {
   // Buds on thin wood. They have their own random stream, and without them the tree stays as it was.
   const twigBends = THREE.MathUtils.clamp(g.twigBends ?? 0, 0, 1);
   const fineTwigs = THREE.MathUtils.clamp(g.fineTwigs ?? 0, 0, 1);
+  // Where the trunk line gets thin. Taken before the buds are laid, which adds sections.
+  const trunkLine = chains.find(chain => chain.isTrunk).sections;
+  const trunkThick = Math.max(0, trunkLine.findLastIndex(sec => sec.radius >= TWIG_RADIUS));
+  const trunkThickEnd = trunkLine[trunkThick].distance;
+  const trunkThickShare = trunkThick / (trunkLine.length - 1);
   const buds = twigBends > 0 || fineTwigs > 0
     ? bendTwigs({ chains, nodes, bends: twigBends, rng: rng.fork(821) }) : null;
 
@@ -898,23 +973,28 @@ export function generateTreeSkeleton(params) {
   };
 
   for (const chain of f.leafless ? [] : chains) {
-    if (chain.isRoot || chain.isSnag || chain.isTrunk || chain.isFineTwig) continue;
+    if (chain.isRoot || chain.isSnag || chain.isFineTwig) continue;
     // Leaves populate all outer twig zones (order >= 2, weeping curtains, and the
     // outer sunlit 45% of primary scaffolds so foliage pads coalesce richly).
     const isPrimaryOuter = chain.order === 1 && (chain.grownSections ?? chain.sections.length) >= 4;
-    const isOuterChain = chain.order >= 2 || chain.isWeeping || chain.isInnerTwig || isPrimaryOuter;
+    const isOuterChain = chain.isTrunk || chain.order >= 2 || chain.isWeeping || chain.isInnerTwig || isPrimaryOuter;
     if (!isOuterChain) continue;
 
     const secs = chain.sections;
     if (secs.length < 2) continue;
-    const startFrac = chain.isWeeping ? 0.10
+    // The trunk line ends in a shoot at the top of the crown, which has leaves on its thin end only.
+    if (chain.isTrunk && trunkThickShare === 1) continue;
+    const leafyLength = chain.isTrunk ? chain.length - trunkThickEnd : chain.length;
+    const startFrac = chain.isTrunk
+      ? (buds?.has(chain.id) ? trunkThickEnd / chain.length : trunkThickShare)
+      : chain.isWeeping ? 0.10
       : chain.isInnerTwig ? 0.14
       : isPrimaryOuter ? 0.36
       : Math.max(0.14, 1 - (f.branchLeafCoverage ?? 0.62));
     const shootTone = leafRng.next();
     const lenFactor = chain.isInnerTwig ? 1.32
       : isPrimaryOuter ? 1.18
-      : (1.05 + 0.72 * Math.min(1.6, chain.length / 1.1));
+      : (1.05 + 0.72 * Math.min(1.6, leafyLength / 1.1));
     const sitesCount = Math.max(8, Math.round(f.leavesPerTip * (chain.isWeeping ? 2.15 : 2.10) * lenFactor));
     const phase = leafRng.range(0, Math.PI * 2);
 

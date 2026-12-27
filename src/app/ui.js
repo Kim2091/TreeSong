@@ -150,7 +150,7 @@ export function buildSidebarUI(container, {
   secLod.appendChild(el('div', { class: 'field' }, [
     el('label', { text: 'High-Poly Preset (Close-ups)' }),
     highPolyRow,
-    el('span', { class: 'hint', text: '0.6M to 4M triangles at 100% density. Slower to build, export and preview.' }),
+    el('span', { class: 'hint', text: '0.7M to 4.3M triangles at 100% density. Slower to build, export and preview.' }),
   ]));
   refs.lod = {
     set(key) {
@@ -432,10 +432,10 @@ export function buildSidebarUI(container, {
     return select;
   };
   const remixQuality = remixSelect('Quality', [
-    ['ultra', 'Ultra (1.5M to 4M tris)'],
-    ['high', 'High Poly (0.6M to 1.6M tris)'],
-    ['hero', 'Hero (60k to 250k tris)'],
-    ['lite', 'Lite (50k to 200k tris)'],
+    ['ultra', 'Ultra (1.8M to 4.3M tris)'],
+    ['high', 'High Poly (0.7M to 1.7M tris)'],
+    ['hero', 'Hero (75k to 265k tris)'],
+    ['lite', 'Lite (60k to 220k tris)'],
   ], 'hero');
   const remixUpAxis = remixSelect('Up Axis', [['Y', 'Y up'], ['Z', 'Z up']], 'Y');
   const remixUnits = remixSelect('Units', [['m', 'Meters'], ['cm', 'Centimeters'], ['in', 'Inches']], 'm');

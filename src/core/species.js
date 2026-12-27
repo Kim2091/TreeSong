@@ -460,7 +460,7 @@ export const SPECIES = {
       pipeExponent: 2.48,
       baseRadiusScale: 0.96,
       maxBranchOrder: 4,
-      weepingStrength: 0.08,
+      weepingStrength: 0,
     },
     foliage: {
       shape: LeafShape.Cherry,
@@ -523,7 +523,7 @@ export const SPECIES = {
       pipeExponent: 2.46,
       baseRadiusScale: 1.02,
       maxBranchOrder: 4,
-      weepingStrength: 0.14,
+      weepingStrength: 0,
     },
     foliage: {
       shape: LeafShape.CherryBlossom,
